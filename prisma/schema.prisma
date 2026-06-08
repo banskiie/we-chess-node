@@ -1,0 +1,112 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum GameStatus {
+  waiting
+  ongoing
+  finished
+  abandoned
+}
+
+enum GameResult {
+  WHITE_WINS @map("1-0")
+  BLACK_WINS @map("0-1")
+  DRAW       @map("draw")
+}
+
+enum AnalysisStatus {
+  pending
+  running
+  done
+  skipped
+}
+
+enum Classification {
+  best
+  good
+  inaccuracy
+  mistake
+  blunder
+}
+
+model User {
+  id          String    @id @default(uuid()) @db.Uuid
+  username    String    @unique @db.VarChar(50)
+  email       String    @unique
+  password    String    @db.VarChar(128)
+  rating      Int       @default(1500)
+  isActive    Boolean   @default(true)
+  isStaff     Boolean   @default(false)
+  isSuperuser Boolean   @default(false)
+  lastLogin   DateTime?
+  createdAt   DateTime  @default(now())
+
+  // ── Relations ──
+  gamesAsWhite Game[] @relation("WhiteGames")
+  gamesAsBlack Game[] @relation("BlackGames")
+
+  @@map("users")
+}
+
+model Game {
+  id String @id @default(uuid()) @db.Uuid
+
+  // White player — nullable, set null if the user is deleted
+  whitePlayerId String? @db.Uuid
+  whitePlayer   User?   @relation("WhiteGames", fields: [whitePlayerId], references: [id], onDelete: SetNull)
+
+  // Black player — nullable, set null if the user is deleted
+  blackPlayerId String? @db.Uuid
+  blackPlayer   User?   @relation("BlackGames", fields: [blackPlayerId], references: [id], onDelete: SetNull)
+
+  status         GameStatus     @default(waiting)
+  result         GameResult?
+  fen            String         @default("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+  movesJson      Json           @default("[]")
+  pgnText        String         @default("")
+  whiteTimeMs    Int            @default(600000)
+  blackTimeMs    Int            @default(600000)
+  incrementMs    Int            @default(0)
+  analysisStatus AnalysisStatus @default(pending)
+  analysisError  String?
+  finishReason   String?        @db.VarChar(20)
+  roomCode       String?        @unique @db.VarChar(6)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  finishedAt     DateTime?
+
+  // ── Relations ──
+  analysis GameAnalysis[]
+
+  @@map("games")
+}
+
+model GameAnalysis {
+  id Int @id @default(autoincrement())
+
+  gameId String @db.Uuid
+  game   Game   @relation(fields: [gameId], references: [id], onDelete: Cascade)
+
+  moveIndex      Int
+  evaluationCp   Int?
+  bestMove       String         @default("") @db.VarChar(10)
+  classification Classification @default(best)
+
+  @@unique([gameId, moveIndex])
+  @@map("game_analysis")
+}
+
+model Tournament {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String    @db.VarChar(200)
+  type      String    @db.VarChar(10)
+  status    String    @default("upcoming") @db.VarChar(10)
+  startTime DateTime?
+
+  @@map("tournaments")
+}
