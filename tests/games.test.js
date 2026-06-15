@@ -2,7 +2,11 @@ import request from "supertest"
 import app from "../src/app.js"
 import { prisma } from "../src/config/prisma.js"
 
-const TEST_USERS = ["jest_galice", "jest_gbob"]
+// Covers the Phase 1 game endpoints: game modes, single-device save,
+// game library, PGN download, and broadcast consent.
+// Requires a running Postgres (these hit the DB through Prisma).
+
+const TEST_USERS = ["jest_p1_alice", "jest_p1_bob", "jest_p1_carol"]
 
 async function cleanup() {
   const users = await prisma.user.findMany({
@@ -12,7 +16,11 @@ async function cleanup() {
   if (ids.length) {
     await prisma.game.deleteMany({
       where: {
-        OR: [{ whitePlayerId: { in: ids } }, { blackPlayerId: { in: ids } }],
+        OR: [
+          { whitePlayerId: { in: ids } },
+          { blackPlayerId: { in: ids } },
+          { ownerId: { in: ids } }, // local/imported games have no player ids
+        ],
       },
     })
   }
@@ -21,29 +29,20 @@ async function cleanup() {
 
 let aliceToken
 let bobToken
-let roomCode
-let gameId
+let carolToken
+
+async function registerUser(username) {
+  const res = await request(app)
+    .post("/api/auth/register")
+    .send({ username, email: `${username}@test.com`, password: "test1234" })
+  return res.body.access_token
+}
 
 beforeAll(async () => {
   await cleanup()
-
-  const alice = await request(app)
-    .post("/api/auth/register")
-    .send({
-      username: "jest_galice",
-      email: "jest_galice@test.com",
-      password: "test1234",
-    })
-  aliceToken = alice.body.access_token
-
-  const bob = await request(app)
-    .post("/api/auth/register")
-    .send({
-      username: "jest_gbob",
-      email: "jest_gbob@test.com",
-      password: "test1234",
-    })
-  bobToken = bob.body.access_token
+  aliceToken = await registerUser("jest_p1_alice")
+  bobToken = await registerUser("jest_p1_bob")
+  carolToken = await registerUser("jest_p1_carol")
 })
 
 afterAll(async () => {
@@ -51,118 +50,211 @@ afterAll(async () => {
   await prisma.$disconnect()
 })
 
-describe("Games — custom create + join flow", () => {
-  it("alice creates a custom game with a room code", async () => {
+describe("Games — modes", () => {
+  it("creates a tournament-mode game", async () => {
     const res = await request(app)
-      .post("/api/games/custom/create")
+      .post("/api/games/create")
       .set("Authorization", `Bearer ${aliceToken}`)
-      .send({ initialTimeMs: 300000, incrementMs: 2000 }) // camelCase request
+      .send({ initialTimeMs: 300000, incrementMs: 0, mode: "tournament" })
 
     expect(res.status).toBe(201)
-    expect(res.body.roomCode).toBeDefined() // camelCase response
-    expect(res.body.status).toBe("waiting")
-
-    roomCode = res.body.roomCode
-    gameId = res.body.id
+    expect(res.body.mode).toBe("tournament")
+    expect(res.body.source).toBe("online")
   })
 
-  it("rejects an invalid FEN with 400", async () => {
+  it("defaults to normal mode when omitted", async () => {
     const res = await request(app)
-      .post("/api/games/custom/create")
+      .post("/api/games/create")
       .set("Authorization", `Bearer ${aliceToken}`)
-      .send({ startFen: "not-a-real-fen" }) // camelCase
+      .send({ initialTimeMs: 300000 })
+
+    expect(res.status).toBe(201)
+    expect(res.body.mode).toBe("normal")
+  })
+})
+
+describe("Games — single-device (local) save", () => {
+  let localGameId
+
+  it("saves a finished local game from a move list (Fool's Mate)", async () => {
+    const res = await request(app)
+      .post("/api/games/local")
+      .set("Authorization", `Bearer ${aliceToken}`)
+      .send({
+        whiteName: "Alice",
+        blackName: "Bob",
+        initialTimeMs: 300000,
+        incrementMs: 0,
+        moves: ["f2f3", "e7e5", "g2g4", "d8h4"],
+      })
+
+    expect(res.status).toBe(201)
+    expect(res.body.source).toBe("local")
+    expect(res.body.status).toBe("finished")
+    expect(res.body.whitePlayerName).toBe("Alice")
+    expect(res.body.blackPlayerName).toBe("Bob")
+    // White is checkmated → Black wins → serialized as "0-1"
+    expect(res.body.result).toBe("0-1")
+    expect(res.body.pgnText).toContain('[White "Alice"]')
+
+    localGameId = res.body.id
+  })
+
+  it("saves a local game from a PGN string", async () => {
+    const res = await request(app)
+      .post("/api/games/local")
+      .set("Authorization", `Bearer ${aliceToken}`)
+      .send({
+        whiteName: "Carol",
+        blackName: "Dave",
+        pgn: "1. e4 e5 2. Nf3 Nc6 *",
+      })
+
+    expect(res.status).toBe(201)
+    expect(res.body.source).toBe("local")
+  })
+
+  it("rejects a local save with no moves and no pgn → 400", async () => {
+    const res = await request(app)
+      .post("/api/games/local")
+      .set("Authorization", `Bearer ${aliceToken}`)
+      .send({ whiteName: "Alice", blackName: "Bob" })
 
     expect(res.status).toBe(400)
   })
 
-  it("bob joins with the room code → game becomes ongoing", async () => {
+  it("rejects a local save missing player names → 400", async () => {
     const res = await request(app)
-      .post("/api/games/custom/join")
-      .set("Authorization", `Bearer ${bobToken}`)
-      .send({ roomCode }) // camelCase
+      .post("/api/games/local")
+      .set("Authorization", `Bearer ${aliceToken}`)
+      .send({ moves: ["e2e4"] })
 
-    expect(res.status).toBe(200)
-    expect(res.body.status).toBe("ongoing")
-    expect(res.body.whitePlayer).toBeTruthy() // camelCase
-    expect(res.body.blackPlayer).toBeTruthy() // camelCase
-    expect(res.body.roomCode).toBeNull() // invalidated after join
+    expect(res.status).toBe(400)
   })
 
-  it("rejects re-joining with the same (now invalid) code → 404", async () => {
+  it("requires auth → 401", async () => {
     const res = await request(app)
-      .post("/api/games/custom/join")
+      .post("/api/games/local")
+      .send({ whiteName: "A", blackName: "B", moves: ["e2e4"] })
+
+    expect(res.status).toBe(401)
+  })
+
+  it("exposes the local game (no User players) in the library", async () => {
+    const res = await request(app)
+      .get("/api/games/library?source=local")
+      .set("Authorization", `Bearer ${aliceToken}`)
+
+    expect(res.status).toBe(200)
+    expect(res.body.some((g) => g.id === localGameId)).toBe(true)
+    expect(res.body.every((g) => g.source === "local")).toBe(true)
+  })
+})
+
+describe("Games — PGN download", () => {
+  let gameId
+
+  beforeAll(async () => {
+    const res = await request(app)
+      .post("/api/games/local")
+      .set("Authorization", `Bearer ${aliceToken}`)
+      .send({
+        whiteName: "Alice",
+        blackName: "Bob",
+        moves: ["e2e4", "e7e5", "g1f3"],
+      })
+    gameId = res.body.id
+  })
+
+  it("downloads the game as a .pgn attachment", async () => {
+    const res = await request(app)
+      .get(`/api/games/${gameId}/pgn`)
+      .set("Authorization", `Bearer ${aliceToken}`)
+
+    expect(res.status).toBe(200)
+    expect(res.headers["content-type"]).toContain("application/x-chess-pgn")
+    expect(res.headers["content-disposition"]).toContain("attachment")
+    expect(res.text).toContain('[White "Alice"]')
+  })
+
+  it("forbids downloading another user's game → 403", async () => {
+    const res = await request(app)
+      .get(`/api/games/${gameId}/pgn`)
       .set("Authorization", `Bearer ${bobToken}`)
-      .send({ roomCode })
+
+    expect(res.status).toBe(403)
+  })
+
+  it("returns 404 for a missing game id", async () => {
+    const res = await request(app)
+      .get("/api/games/00000000-0000-0000-0000-000000000000/pgn")
+      .set("Authorization", `Bearer ${aliceToken}`)
+
+    expect(res.status).toBe(404)
+  })
+
+  it("returns 404 (not 500) for a malformed game id", async () => {
+    const res = await request(app)
+      .get("/api/games/not-a-uuid/pgn")
+      .set("Authorization", `Bearer ${aliceToken}`)
 
     expect(res.status).toBe(404)
   })
 })
 
-describe("Games — reads", () => {
-  it("lists the joined game for alice (both players set)", async () => {
-    const res = await request(app)
-      .get("/api/games")
-      .set("Authorization", `Bearer ${aliceToken}`)
+describe("Games — broadcast consent (both players must opt in)", () => {
+  let gameId
 
-    expect(res.status).toBe(200)
-    expect(res.body.some((g) => g.id === gameId)).toBe(true)
-  })
-
-  it("returns alice’s current active game", async () => {
-    const res = await request(app)
-      .get("/api/games/current")
-      .set("Authorization", `Bearer ${aliceToken}`)
-
-    expect(res.status).toBe(200)
-    expect(res.body.id).toBe(gameId)
-  })
-
-  it("returns game detail by id", async () => {
-    const res = await request(app)
-      .get(`/api/games/${gameId}`)
-      .set("Authorization", `Bearer ${aliceToken}`)
-
-    expect(res.status).toBe(200)
-    expect(res.body.id).toBe(gameId)
-  })
-
-  it("returns board state with turn = white and camelCase timers", async () => {
-    const res = await request(app)
-      .get(`/api/games/${gameId}/state`)
-      .set("Authorization", `Bearer ${aliceToken}`)
-
-    expect(res.status).toBe(200)
-    expect(res.body.turn).toBe("w")
-    expect(res.body.status).toBe("ongoing")
-    expect(res.body.whiteTimeMs).toBeDefined() // camelCase (was white_time_ms)
-    expect(res.body.blackTimeMs).toBeDefined()
-  })
-})
-
-describe("Games — cancel rules", () => {
-  it("cannot cancel an ongoing game → 400", async () => {
-    const res = await request(app)
-      .post(`/api/games/${gameId}/cancel`)
-      .set("Authorization", `Bearer ${aliceToken}`)
-
-    expect(res.status).toBe(400)
-  })
-
-  it("can cancel a fresh waiting lobby → 200", async () => {
+  beforeAll(async () => {
+    // alice (white) creates a custom lobby, bob (black) joins → ongoing online game
     const created = await request(app)
       .post("/api/games/custom/create")
       .set("Authorization", `Bearer ${aliceToken}`)
-      .send({})
+      .send({ initialTimeMs: 300000 })
+    const code = created.body.roomCode
 
-    const res = await request(app)
-      .post(`/api/games/${created.body.id}/cancel`)
-      .set("Authorization", `Bearer ${aliceToken}`)
-
-    expect(res.status).toBe(200)
+    const joined = await request(app)
+      .post("/api/games/custom/join")
+      .set("Authorization", `Bearer ${bobToken}`)
+      .send({ roomCode: code })
+    gameId = joined.body.id
   })
 
-  it("requires auth → 401 without token", async () => {
-    const res = await request(app).get("/api/games/current")
-    expect(res.status).toBe(401)
+  it("stays off broadcast until BOTH players consent", async () => {
+    const first = await request(app)
+      .post(`/api/games/${gameId}/broadcast`)
+      .set("Authorization", `Bearer ${aliceToken}`)
+      .send({ consent: true })
+
+    expect(first.status).toBe(200)
+    expect(first.body.whiteBroadcastConsent).toBe(true)
+    expect(first.body.isBroadcast).toBe(false) // only one side so far
+
+    const second = await request(app)
+      .post(`/api/games/${gameId}/broadcast`)
+      .set("Authorization", `Bearer ${bobToken}`)
+      .send({ consent: true })
+
+    expect(second.status).toBe(200)
+    expect(second.body.blackBroadcastConsent).toBe(true)
+    expect(second.body.isBroadcast).toBe(true) // both consented → live
+  })
+
+  it("forbids a non-player from changing broadcast settings → 403", async () => {
+    const res = await request(app)
+      .post(`/api/games/${gameId}/broadcast`)
+      .set("Authorization", `Bearer ${carolToken}`)
+      .send({ consent: true })
+
+    expect(res.status).toBe(403)
+  })
+
+  it("rejects a non-boolean consent value → 400", async () => {
+    const res = await request(app)
+      .post(`/api/games/${gameId}/broadcast`)
+      .set("Authorization", `Bearer ${aliceToken}`)
+      .send({ consent: "yes" })
+
+    expect(res.status).toBe(400)
   })
 })

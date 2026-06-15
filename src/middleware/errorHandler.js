@@ -29,6 +29,14 @@ export function errorHandler(err, req, res, next) {
     return res.status(404).json({ detail: 'Resource not found.' })
   }
 
+  // Malformed input — e.g. a non-UUID passed as a :gameId path param. Depending
+  // on the driver this is P2023 ("inconsistent column data") or P2007 ("data
+  // validation error", from the pg adapter's "invalid input syntax for type
+  // uuid"). Treat as 404 rather than leaking a 500 — mirrors Django's <uuid:...>.
+  if (err.code === 'P2023' || err.code === 'P2007') {
+    return res.status(404).json({ detail: 'Resource not found.' })
+  }
+
   // ── Fallback ─────────────────────────────────────────────
   console.error(err)
   const status = err.status ?? 500

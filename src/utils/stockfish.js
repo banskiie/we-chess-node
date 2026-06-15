@@ -1,5 +1,16 @@
 import Stockfish from "stockfish"
-import { ENV } from "../config/env.js"
+
+// Server-side Stockfish via the official WASM package (v18).
+//
+// We load the single-threaded "lite-single" build deliberately:
+//   • it ships a REAL co-located .wasm (bin/stockfish-18-lite-single.wasm),
+//     avoiding the broken `stockfish.wasm` symlink npm installs on Windows;
+//   • it needs no threads / SharedArrayBuffer, so it runs reliably under Node.
+// The default build pulls in a 100MB+ threaded wasm that aborts under Node.
+//
+// The installed package's engine API is `engine.sendCommand(cmd)` for input and
+// a single `engine.listener` callback for output — NOT postMessage /
+// addMessageListener (that's a different/older build's API).
 
 export class StockfishEngine {
   constructor() {
@@ -9,14 +20,14 @@ export class StockfishEngine {
 
   // ── Start the engine + UCI handshake ────────────────────
   async start() {
-    // The WASM module loads asynchronously and returns the engine.
-    // If it fails to load, this throws → worker marks analysis 'skipped'.
-    this.engine = await Stockfish()
+    // Throws if the WASM fails to load → analyzeGame() marks analysis 'skipped'.
+    this.engine = await Stockfish("lite-single")
 
-    // Stockfish emits output as already-split lines (no readline needed)
-    this.engine.addMessageListener((line) => {
-      for (const fn of this.listeners) fn(line)
-    })
+    // The engine has ONE output callback; fan it out to our transient listeners.
+    this.engine.listener = (line) => {
+      const text = String(line)
+      for (const fn of this.listeners) fn(text)
+    }
 
     await this._handshake("uci", "uciok")
     await this._handshake("isready", "readyok")
@@ -77,7 +88,7 @@ export class StockfishEngine {
 
   // ── internals ───────────────────────────────────────────
   _send(cmd) {
-    this.engine.postMessage(cmd)
+    this.engine.sendCommand(cmd)
   }
 
   _on(fn) {
