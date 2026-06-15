@@ -1,7 +1,11 @@
+import { Chess } from "chess.js"
 import {
   createGameSchema,
   customCreateSchema,
   customJoinSchema,
+  saveLocalSchema,
+  broadcastConsentSchema,
+  librarySchema,
 } from "./games.schema.js"
 import {
   createGame,
@@ -12,30 +16,47 @@ import {
   getGameState,
   listUserGames,
   getCurrentGame,
+  saveLocalGame,
+  listLibraryGames,
+  setBroadcastConsent,
 } from "./games.service.js"
+import { buildPgn, getResult } from "../../utils/chess.js"
 
 // Convert stored enum result → chess notation the frontend expects
 const RESULT_MAP = { WHITE_WINS: "1-0", BLACK_WINS: "0-1", DRAW: "1/2-1/2" }
+// ...and the reverse, for client-supplied results.
+const RESULT_TO_ENUM = { "1-0": "WHITE_WINS", "0-1": "BLACK_WINS", "1/2-1/2": "DRAW" }
 
 function serializeGame(g) {
   if (!g) return g
   return { ...g, result: g.result ? RESULT_MAP[g.result] : null }
 }
 
+// "e2e4" / "e7e8q" → the object chess.js expects.
+function uciToMove(uci) {
+  return { from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci.slice(4) || undefined }
+}
+
+// Best display name for a side: User account → free-text name → fallback.
+function displayName(player, freeText, fallback) {
+  return player?.username || freeText || fallback
+}
+
 // POST /api/games/create
 export async function create(req, res) {
-  const { initialTimeMs, incrementMs } = createGameSchema.parse(req.body)
+  const { initialTimeMs, incrementMs, mode } = createGameSchema.parse(req.body)
   const game = await createGame({
     userId: req.user.id,
     initialTimeMs,
     incrementMs,
+    mode,
   })
   res.status(201).json(serializeGame(game))
 }
 
 // POST /api/games/custom/create
 export async function customCreate(req, res) {
-  const { initialTimeMs, incrementMs, startFen } = customCreateSchema.parse(
+  const { initialTimeMs, incrementMs, startFen, mode } = customCreateSchema.parse(
     req.body,
   )
   const result = await createCustomGame({
@@ -43,6 +64,7 @@ export async function customCreate(req, res) {
     initialTimeMs,
     incrementMs,
     startFen,
+    mode,
   })
   if (result.error === "INVALID_FEN") {
     return res.status(400).json({ detail: "Invalid FEN string." })
@@ -109,4 +131,119 @@ export async function current(req, res) {
   const game = await getCurrentGame(req.user.id)
   if (!game) return res.status(204).end()
   res.json(serializeGame(game))
+}
+
+// POST /api/games/local — save a finished single-device game (auto-PGN).
+export async function saveLocal(req, res) {
+  const body = saveLocalSchema.parse(req.body)
+
+  // Replay/validate the game with chess.js to derive moves, final FEN and PGN.
+  const chess = new Chess()
+  try {
+    if (body.moves && body.moves.length > 0) {
+      for (const uci of body.moves) chess.move(uciToMove(uci))
+    } else {
+      chess.loadPgn(body.pgn)
+    }
+  } catch (err) {
+    return res
+      .status(400)
+      .json({ detail: `Could not parse the game: ${err.message}` })
+  }
+
+  const uciMoves = chess
+    .history({ verbose: true })
+    .map((m) => m.from + m.to + (m.promotion || ""))
+  if (uciMoves.length === 0) {
+    return res.status(400).json({ detail: "The game contains no moves." })
+  }
+
+  const finalFen = chess.fen()
+  const pgnText = buildPgn(uciMoves, {
+    white: body.whiteName,
+    black: body.blackName,
+    date: body.playedAt
+      ? body.playedAt.slice(0, 10).replace(/-/g, ".")
+      : undefined,
+  })
+
+  // Result: prefer the client-supplied one; otherwise derive from the final
+  // position (null if the game wasn't actually finished on the board).
+  const result = body.result ? RESULT_TO_ENUM[body.result] : getResult(finalFen)
+
+  const game = await saveLocalGame({
+    ownerId: req.user.id,
+    whiteName: body.whiteName,
+    blackName: body.blackName,
+    initialTimeMs: body.initialTimeMs,
+    incrementMs: body.incrementMs,
+    playedAt: body.playedAt ? new Date(body.playedAt) : null,
+    uciMoves,
+    pgnText,
+    finalFen,
+    result,
+  })
+
+  res.status(201).json(serializeGame(game))
+}
+
+// GET /api/games/library — the user's full game library (online + local + imported).
+export async function library(req, res) {
+  const filters = librarySchema.parse(req.query)
+  const games = await listLibraryGames(req.user.id, filters)
+  res.json(games.map(serializeGame))
+}
+
+// GET /api/games/:gameId/pgn — download the game as a .pgn file.
+export async function downloadPgn(req, res) {
+  const game = await getGameById(req.params.gameId)
+  if (!game) return res.status(404).json({ detail: "Not found." })
+
+  // Only a participant or the owner may download.
+  const uid = req.user.id
+  const allowed =
+    game.whitePlayerId === uid ||
+    game.blackPlayerId === uid ||
+    game.ownerId === uid
+  if (!allowed) {
+    return res.status(403).json({ detail: "You cannot download this game." })
+  }
+
+  // Guarantee a PGN even for older rows that never stored one.
+  const pgn =
+    game.pgnText && game.pgnText.trim()
+      ? game.pgnText
+      : buildPgn(game.movesJson || [], {
+          white: displayName(game.whitePlayer, game.whitePlayerName, "White"),
+          black: displayName(game.blackPlayer, game.blackPlayerName, "Black"),
+        })
+
+  // TODO(phase 2): enforce the free-tier download limit (5) and increment the
+  // user's download counter here before sending.
+
+  res.setHeader("Content-Type", "application/x-chess-pgn")
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="game-${game.id}.pgn"`,
+  )
+  res.send(pgn)
+}
+
+// POST /api/games/:gameId/broadcast — set the caller's broadcast consent.
+export async function broadcastConsent(req, res) {
+  const { consent } = broadcastConsentSchema.parse(req.body)
+  const result = await setBroadcastConsent({
+    gameId: req.params.gameId,
+    userId: req.user.id,
+    consent,
+  })
+  if (result.error === "NOT_FOUND") {
+    return res.status(404).json({ detail: "Not found." })
+  }
+  if (result.error === "NOT_PLAYER") {
+    return res
+      .status(403)
+      .json({ detail: "Only the players can change broadcast settings." })
+  }
+  res.json(serializeGame(result.game))
 }

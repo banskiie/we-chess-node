@@ -4,6 +4,9 @@ import { createAdapter } from '@socket.io/redis-adapter'
 import { ENV } from './config/env.js'
 import { redisClient } from './config/redis.js'
 import app from './app.js'
+import { registerLobbySocket } from './sockets/lobby.socket.js'
+import { registerGameSocket } from './sockets/game.socket.js'
+import { startMatchmakingWorker } from './jobs/matchmaking.worker.js'
 
 // ── HTTP server (wraps Express) ───────────────────────────────────────────────
 // This is how Socket.IO attaches to the same port as Express.
@@ -22,15 +25,20 @@ export const io = new Server(httpServer, {
 // Replaces Django Channels' Redis channel layer.
 const pubClient = redisClient
 const subClient = redisClient.duplicate()   // Redis pub/sub needs two connections
+// .duplicate() makes a fresh client with no listeners — attach its own error
+// handler so connection failures don't surface as "missing 'error' handler".
+subClient.on('error', (err) => console.error('Redis (sub) error:', err))
 
 io.adapter(createAdapter(pubClient, subClient))
 
-// ── Socket namespaces (uncomment as you build them) ───────────────────────────
-// import { registerGameSocket  } from './sockets/game.socket.js'
-// import { registerLobbySocket } from './sockets/lobby.socket.js'
+// ── Socket namespaces ─────────────────────────────────────────────────────────
+registerLobbySocket(io)
+registerGameSocket(io)
 
-// registerGameSocket(io)
-// registerLobbySocket(io)
+// ── Background workers ─────────────────────────────────────────────────────────
+// Runs the matchmaking pairing loop in-process so it can emit `game_found`
+// directly through `io`. Replaces Django's Celery Beat pair_players task.
+startMatchmakingWorker(io)
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 httpServer.listen(ENV.PORT, () => {

@@ -34,6 +34,25 @@ enum Classification {
   blunder
 }
 
+// Normal vs Tournament. Tournament games have engine analysis disabled (anti-cheat).
+enum GameMode {
+  normal
+  tournament
+}
+
+// Where the game came from: live online, single-device local play, or PGN import.
+enum GameSource {
+  online
+  local
+  imported
+}
+
+// Which engine performs post-game analysis.
+enum AnalysisEngine {
+  stockfish
+  lc0
+}
+
 model User {
   id          String    @id @default(uuid()) @db.Uuid
   username    String    @unique @db.VarChar(50)
@@ -49,6 +68,7 @@ model User {
   // ── Relations ──
   gamesAsWhite Game[] @relation("WhiteGames")
   gamesAsBlack Game[] @relation("BlackGames")
+  ownedGames   Game[] @relation("OwnedGames") // local/imported games this user saved
 
   @@map("users")
 }
@@ -64,7 +84,19 @@ model Game {
   blackPlayerId String? @db.Uuid
   blackPlayer   User?   @relation("BlackGames", fields: [blackPlayerId], references: [id], onDelete: SetNull)
 
+  // Owner — uploader/creator for local & imported games (online games use the
+  // player relations instead). Lets the library show games with no User players.
+  ownerId String? @db.Uuid
+  owner   User?   @relation("OwnedGames", fields: [ownerId], references: [id], onDelete: SetNull)
+
+  // Free-text player names for single-device / imported games (no User account)
+  whitePlayerName String? @db.VarChar(100)
+  blackPlayerName String? @db.VarChar(100)
+
   status         GameStatus     @default(waiting)
+  mode           GameMode       @default(normal)
+  source         GameSource     @default(online)
+  analysisEngine AnalysisEngine @default(stockfish)
   result         GameResult?
   fen            String         @default("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
   movesJson      Json           @default("[]")
@@ -72,10 +104,17 @@ model Game {
   whiteTimeMs    Int            @default(600000)
   blackTimeMs    Int            @default(600000)
   incrementMs    Int            @default(0)
+
+  // Broadcast is opt-in and only goes live when BOTH players consent.
+  whiteBroadcastConsent Boolean @default(false)
+  blackBroadcastConsent Boolean @default(false)
+  isBroadcast           Boolean @default(false)
+
   analysisStatus AnalysisStatus @default(pending)
   analysisError  String?
   finishReason   String?        @db.VarChar(20)
   roomCode       String?        @unique @db.VarChar(6)
+  playedAt       DateTime? // user-entered / imported game date (distinct from createdAt)
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
   finishedAt     DateTime?

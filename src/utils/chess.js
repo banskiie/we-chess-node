@@ -62,3 +62,30 @@ export function movesToPgn(uciMoves) {
   }
   return chess.pgn()
 }
+
+// Build a PGN with standard headers — mirrors Django's _generate_pgn.
+// `date` defaults to today in PGN format (YYYY.MM.DD).
+export function buildPgn(
+  uciMoves,
+  { white = "Unknown", black = "Unknown", date } = {},
+) {
+  const chess = new Chess()
+  chess.header(
+    "Event",
+    "Online Game",
+    "White",
+    white,
+    "Black",
+    black,
+    "Date",
+    date || new Date().toISOString().slice(0, 10).replace(/-/g, "."),
+  )
+  for (const uci of uciMoves) {
+    chess.move({
+      from: uci.slice(0, 2),
+      to: uci.slice(2, 4),
+      promotion: uci.slice(4) || undefined,
+    })
+  }
+  return chess.pgn()
+}

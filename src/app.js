@@ -6,8 +6,8 @@ import { errorHandler } from "./middleware/errorHandler.js"
 // ── Routes ────────────────────────────────────────────────────────────────────
 import authRoutes from "./modules/auth/auth.routes.js"
 import gamesRoutes from "./modules/games/games.routes.js"
-// import matchmakingRoutes from './modules/matchmaking/matchmaking.routes.js'
-// import analysisRoutes    from './modules/analysis/analysis.routes.js'
+import matchmakingRoutes from "./modules/matchmaking/matchmaking.routes.js"
+import analysisRoutes from "./modules/analysis/analysis.routes.js"
 // import tournamentsRoutes from './modules/tournaments/tournaments.routes.js'
 
 const app = express()
@@ -41,8 +41,8 @@ app.get("/api", (req, res) => {
 
 app.use("/api/auth", authRoutes)
 app.use("/api/games", gamesRoutes)
-// app.use('/api/matchmaking',  matchmakingRoutes)
-// app.use('/api/analysis',     analysisRoutes)
+app.use("/api/matchmaking", matchmakingRoutes)
+app.use("/api/analysis", analysisRoutes)
 // app.use('/api/tournaments',  tournamentsRoutes)
 
 // ── 404 handler ───────────────────────────────────────────────────────────────

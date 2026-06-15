@@ -24,11 +24,13 @@ async function uniqueRoomCode() {
 }
 
 // ── CREATE (one-sided / matchmaking-style) ────────────────
-export function createGame({ userId, initialTimeMs, incrementMs }) {
+export function createGame({ userId, initialTimeMs, incrementMs, mode = "normal" }) {
   return prisma.game.create({
     data: {
       whitePlayerId: userId,
       status: "waiting",
+      mode,
+      source: "online",
       whiteTimeMs: initialTimeMs,
       blackTimeMs: initialTimeMs,
       incrementMs,
@@ -43,6 +45,7 @@ export async function createCustomGame({
   initialTimeMs,
   incrementMs,
   startFen,
+  mode = "normal",
 }) {
   if (startFen && !isValidFen(startFen)) {
     return { error: "INVALID_FEN" }
@@ -52,6 +55,8 @@ export async function createCustomGame({
     data: {
       whitePlayerId: userId,
       status: "waiting",
+      mode,
+      source: "online",
       roomCode,
       whiteTimeMs: initialTimeMs,
       blackTimeMs: initialTimeMs,
@@ -61,6 +66,92 @@ export async function createCustomGame({
     include: gameInclude,
   })
   return { game }
+}
+
+// ── SAVE a single-device (local) game ─────────────────────
+// Two players play on one device; the client records the finished game and
+// sends it here to persist (auto-saved as PGN). `result` is a GameResult enum
+// name or null. Mirrors the requirement: enter names, date, time control.
+export function saveLocalGame({
+  ownerId,
+  whiteName,
+  blackName,
+  initialTimeMs,
+  incrementMs,
+  playedAt,
+  uciMoves,
+  pgnText,
+  finalFen,
+  result,
+}) {
+  return prisma.game.create({
+    data: {
+      ownerId,
+      source: "local",
+      status: "finished",
+      mode: "normal",
+      whitePlayerName: whiteName,
+      blackPlayerName: blackName,
+      whiteTimeMs: initialTimeMs,
+      blackTimeMs: initialTimeMs,
+      incrementMs,
+      fen: finalFen,
+      movesJson: uciMoves,
+      pgnText,
+      result,
+      finishReason: "local",
+      playedAt,
+      finishedAt: new Date(),
+    },
+    include: gameInclude,
+  })
+}
+
+// ── GAME LIBRARY (all of a user's games) ──────────────────
+// Includes online games they played AND local/imported games they own.
+// Optional filters: mode, source, status.
+export function listLibraryGames(userId, { mode, source, status } = {}) {
+  return prisma.game.findMany({
+    where: {
+      OR: [
+        { whitePlayerId: userId },
+        { blackPlayerId: userId },
+        { ownerId: userId },
+      ],
+      ...(mode ? { mode } : {}),
+      ...(source ? { source } : {}),
+      ...(status ? { status } : {}),
+    },
+    include: gameInclude,
+    orderBy: { createdAt: "desc" },
+    take: 100,
+  })
+}
+
+// ── BROADCAST consent (opt-in, both players must agree) ───
+export async function setBroadcastConsent({ gameId, userId, consent }) {
+  const game = await prisma.game.findUnique({ where: { id: gameId } })
+  if (!game) return { error: "NOT_FOUND" }
+
+  let color
+  if (userId === game.whitePlayerId) color = "w"
+  else if (userId === game.blackPlayerId) color = "b"
+  else return { error: "NOT_PLAYER" }
+
+  const whiteConsent = color === "w" ? consent : game.whiteBroadcastConsent
+  const blackConsent = color === "b" ? consent : game.blackBroadcastConsent
+
+  const updated = await prisma.game.update({
+    where: { id: gameId },
+    data: {
+      whiteBroadcastConsent: whiteConsent,
+      blackBroadcastConsent: blackConsent,
+      // Live broadcast only when BOTH players have opted in.
+      isBroadcast: whiteConsent && blackConsent,
+    },
+    include: gameInclude,
+  })
+  return { game: updated }
 }
 
 // ── JOIN custom lobby ─────────────────────────────────────
@@ -125,6 +216,47 @@ export function listUserGames(userId) {
     include: gameInclude,
     orderBy: { createdAt: "desc" },
     take: 50,
+  })
+}
+
+// ── RECORD a move (ongoing game) ──────────────────────────
+// Mirrors Django's update_game_move: persists position + clocks.
+export function recordMove(id, { fen, movesJson, whiteTimeMs, blackTimeMs }) {
+  return prisma.game.update({
+    where: { id },
+    data: { fen, movesJson, whiteTimeMs, blackTimeMs },
+  })
+}
+
+// ── FINISH a game ─────────────────────────────────────────
+// Mirrors Django's finish_game (and the abandoned case). `result` is a
+// GameResult enum name (WHITE_WINS | BLACK_WINS | DRAW) or null.
+export function finishGame(
+  id,
+  {
+    fen,
+    movesJson,
+    result,
+    pgnText,
+    whiteTimeMs,
+    blackTimeMs,
+    finishReason,
+    status = "finished",
+  },
+) {
+  return prisma.game.update({
+    where: { id },
+    data: {
+      fen,
+      movesJson,
+      result,
+      pgnText,
+      status,
+      finishReason,
+      whiteTimeMs,
+      blackTimeMs,
+      finishedAt: new Date(),
+    },
   })
 }
 
