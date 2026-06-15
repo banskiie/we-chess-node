@@ -10,7 +10,6 @@ import { startMatchmakingWorker } from './jobs/matchmaking.worker.js'
 
 // ── HTTP server (wraps Express) ───────────────────────────────────────────────
 // This is how Socket.IO attaches to the same port as Express.
-// Django needed Daphne + ASGI to do this — Node does it natively.
 const httpServer = http.createServer(app)
 
 // ── Socket.IO ─────────────────────────────────────────────────────────────────
@@ -22,7 +21,6 @@ export const io = new Server(httpServer, {
 })
 
 // Redis adapter — lets Socket.IO broadcast across multiple server instances.
-// Replaces Django Channels' Redis channel layer.
 const pubClient = redisClient
 const subClient = redisClient.duplicate()   // Redis pub/sub needs two connections
 // .duplicate() makes a fresh client with no listeners — attach its own error
