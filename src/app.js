@@ -15,8 +15,10 @@ const app = express()
 // ── Middleware ────────────────────────────────────────────────────────────────
 app.use(
   cors({
-    origin: ENV.CORS_ORIGIN,
-    credentials: true, // required for httpOnly cookies to be sent cross-origin
+    // In development reflect any origin back (Expo web, emulator, physical device).
+    // In production lock it down to the configured CORS_ORIGIN.
+    origin: ENV.NODE_ENV === 'development' ? true : ENV.CORS_ORIGIN,
+    credentials: true,
   }),
 )
 app.use(express.json()) // parse JSON request bodies
