@@ -1,6 +1,5 @@
 import { Chess } from "chess.js"
 import { prisma } from "../../config/prisma.js"
-import { StockfishEngine } from "../../utils/stockfish.js"
 
 const ANALYSIS_DEPTH = 18
 
@@ -28,11 +27,15 @@ export function getGameAnalysis(gameId) {
 }
 
 // ── Update only the analysis status/error fields on the game ──
-export function setAnalysisStatus(gameId, status, error = null) {
-  return prisma.game.update({
+// Uses updateMany so it never throws P2025 when a job outlives its game record.
+export async function setAnalysisStatus(gameId, status, error = null) {
+  const { count } = await prisma.game.updateMany({
     where: { id: gameId },
     data: { analysisStatus: status, analysisError: error },
   })
+  if (count === 0) {
+    console.warn(`[analysis] setAnalysisStatus: game ${gameId} not found (status=${status})`)
+  }
 }
 
 // ── Replace all analysis rows for a game (delete + insert) ──
@@ -76,10 +79,11 @@ export function createPgnImportGame({
 
 // ── The core engine pass — ported from Celery's analyze_game ──
 // Walks every move, evaluates the resulting position with Stockfish, and
-// stores one GameAnalysis row per move. On engine-start failure it marks the
-// game 'skipped'; on a mid-run failure it marks 'skipped' and re-throws so the
-// BullMQ worker can retry.
-export async function analyzeGame(gameId) {
+// stores one GameAnalysis row per move. The engine is owned by the caller
+// (the BullMQ worker) so it stays alive between games; this function never
+// starts or quits it. On mid-run failure it marks 'skipped' and re-throws so
+// BullMQ can retry.
+export async function analyzeGame(gameId, engine) {
   const game = await prisma.game.findUnique({ where: { id: gameId } })
   if (!game) {
     console.error(`analyzeGame: game ${gameId} not found`)
@@ -95,16 +99,6 @@ export async function analyzeGame(gameId) {
   }
 
   await setAnalysisStatus(gameId, "running")
-
-  const engine = new StockfishEngine()
-  try {
-    await engine.start()
-  } catch (err) {
-    // e.g. the WASM/binary couldn't load — don't fail the whole game, skip it.
-    console.warn(`Stockfish unavailable for game ${gameId}: ${err.message}`)
-    await setAnalysisStatus(gameId, "skipped", `Start Error: ${err.message}`)
-    return
-  }
 
   try {
     const board = new Chess()
@@ -130,16 +124,10 @@ export async function analyzeGame(gameId) {
       })
     }
 
-    engine.quit()
     await saveAnalysisRows(gameId, rows)
     await setAnalysisStatus(gameId, "done", null)
     console.log(`Analysis done for game ${gameId}: ${rows.length} moves`)
   } catch (err) {
-    try {
-      engine.quit()
-    } catch {
-      // engine may already be dead — ignore
-    }
     await setAnalysisStatus(gameId, "skipped", `Analysis Error: ${err.message}`)
     throw err // surface to BullMQ so it retries (attempts: 3)
   }

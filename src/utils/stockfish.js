@@ -20,7 +20,7 @@ export class StockfishEngine {
 
   // ── Start the engine + UCI handshake ────────────────────
   async start() {
-    // Throws if the WASM fails to load → analyzeGame() marks analysis 'skipped'.
+    // Throws if the WASM fails to load → worker marks analysis 'skipped'.
     this.engine = await Stockfish("lite-single")
 
     // The engine has ONE output callback; fan it out to our transient listeners.
@@ -30,6 +30,14 @@ export class StockfishEngine {
     }
 
     await this._handshake("uci", "uciok")
+    await this._handshake("isready", "readyok")
+  }
+
+  // ── Reset between games (keeps engine alive) ─────────────
+  // Send ucinewgame + isready so the engine clears its hash tables and
+  // is ready for a fresh game without tearing down the WASM instance.
+  async reset() {
+    this._send("ucinewgame")
     await this._handshake("isready", "readyok")
   }
 
@@ -81,8 +89,9 @@ export class StockfishEngine {
   quit() {
     if (!this.engine) return
     this._send("quit")
-    // some builds expose terminate(); guard in case it doesn't
-    this.engine.terminate?.()
+    // Do NOT call engine.terminate() — it corrupts Node's require() cache of the
+    // WASM module, making every subsequent Stockfish("lite-single") call fail.
+    // The WASM heap is reclaimed when the worker process exits.
     this.engine = null
   }
 
