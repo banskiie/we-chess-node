@@ -15,8 +15,8 @@ export const analysisQueue = new Queue(ANALYSIS_QUEUE, { connection })
 // Enqueue a Stockfish analysis. Replaces Django's analyze_game.delay(gameId).
 // jobId = gameId de-duplicates: re-finishing or re-importing the same game
 // won't stack duplicate jobs while one is still pending.
-export function enqueueAnalysis(gameId) {
-  return analysisQueue.add(
+export async function enqueueAnalysis(gameId) {
+  const job = await analysisQueue.add(
     "analyze",
     { gameId },
     {
@@ -27,4 +27,6 @@ export function enqueueAnalysis(gameId) {
       removeOnFail: 50, // keep the last 50 failures for debugging
     },
   )
+  console.log(`[analysis] Queued game ${gameId} (job ${job.id})`)
+  return job
 }

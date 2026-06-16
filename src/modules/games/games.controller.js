@@ -21,6 +21,7 @@ import {
   setBroadcastConsent,
 } from "./games.service.js"
 import { buildPgn, getResult } from "../../utils/chess.js"
+import { enqueueAnalysis } from "../../jobs/queue.js"
 
 // Convert stored enum result → chess notation the frontend expects
 const RESULT_MAP = { WHITE_WINS: "1-0", BLACK_WINS: "0-1", DRAW: "1/2-1/2" }
@@ -183,6 +184,10 @@ export async function saveLocal(req, res) {
     finalFen,
     result,
   })
+
+  enqueueAnalysis(game.id).catch((err) =>
+    console.error(`Failed to enqueue analysis for local game ${game.id}:`, err.message)
+  )
 
   res.status(201).json(serializeGame(game))
 }

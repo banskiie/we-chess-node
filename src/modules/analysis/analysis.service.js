@@ -111,12 +111,15 @@ export async function analyzeGame(gameId) {
     const moves = game.movesJson || []
     const rows = []
 
+    console.log(`[analysis] Starting game ${gameId}: ${moves.length} moves at depth ${ANALYSIS_DEPTH}`)
+
     for (let idx = 0; idx < moves.length; idx++) {
       board.move(uciToMove(moves[idx]))
       const { evaluationCp, bestMove } = await engine.analyze(
         board.fen(),
         ANALYSIS_DEPTH,
       )
+      console.log(`[analysis] ${gameId} — move ${idx + 1}/${moves.length}: eval=${evaluationCp}cp best=${bestMove}`)
       rows.push({
         gameId,
         moveIndex: idx,

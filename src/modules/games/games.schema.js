@@ -28,7 +28,7 @@ export const saveLocalSchema = z
   .object({
     whiteName: z.string().trim().min(1, "White player name is required.").max(100),
     blackName: z.string().trim().min(1, "Black player name is required.").max(100),
-    initialTimeMs: z.number().int().positive().default(600000),
+    initialTimeMs: z.number().int().min(0).default(600000), // 0 = no time limit
     incrementMs: z.number().int().min(0).default(0),
     playedAt: z.string().datetime().optional(), // ISO 8601
     result: z.enum(["1-0", "0-1", "1/2-1/2"]).optional(),
