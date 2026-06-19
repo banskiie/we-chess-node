@@ -107,21 +107,54 @@ export async function analyzeGame(gameId, engine) {
 
     console.log(`[analysis] Starting game ${gameId}: ${moves.length} moves at depth ${ANALYSIS_DEPTH}`)
 
+    // Analyze the starting position first so we know the best move available
+    // to the player before they commit to their choice.
+    let prevAnalysis = await engine.analyze(board.fen(), ANALYSIS_DEPTH)
+
     for (let idx = 0; idx < moves.length; idx++) {
-      board.move(uciToMove(moves[idx]))
-      const { evaluationCp, bestMove } = await engine.analyze(
-        board.fen(),
-        ANALYSIS_DEPTH,
+      const playedMove = moves[idx]
+
+      // Best move and eval for the player BEFORE this move was played.
+      const { bestMove: preBestMove, evaluationCp: preEval } = prevAnalysis
+
+      board.move(uciToMove(playedMove))
+
+      const postAnalysis = await engine.analyze(board.fen(), ANALYSIS_DEPTH)
+      const { evaluationCp: postEval } = postAnalysis
+
+      // Centipawn loss from the moving player's perspective (both evals are
+      // from white's POV: positive = good for white, negative = good for black).
+      const isWhiteMove = idx % 2 === 0
+      const cpLoss = Math.min(
+        isWhiteMove
+          ? Math.max(0, preEval - postEval)  // white wants eval to stay high
+          : Math.max(0, postEval - preEval), // black wants eval to stay low
+        10000,
       )
-      console.log(`[analysis] ${gameId} — move ${idx + 1}/${moves.length}: eval=${evaluationCp}cp best=${bestMove}`)
+
+      let classification
+      if (playedMove.toLowerCase() === preBestMove.toLowerCase() || cpLoss <= 10) {
+        classification = "best"
+      } else if (cpLoss <= 25) {
+        classification = "good"
+      } else if (cpLoss <= 75) {
+        classification = "inaccuracy"
+      } else if (cpLoss <= 200) {
+        classification = "mistake"
+      } else {
+        classification = "blunder"
+      }
+
+      console.log(`[analysis] ${gameId} — move ${idx + 1}/${moves.length}: eval=${postEval}cp best=${preBestMove} loss=${cpLoss} → ${classification}`)
       rows.push({
         gameId,
         moveIndex: idx,
-        evaluationCp,
-        bestMove,
-        // classification is left at its DB default ('best'); the Django
-        // version also stored it blank — see note in the migration summary.
+        evaluationCp: postEval,
+        bestMove: preBestMove,
+        classification,
       })
+
+      prevAnalysis = postAnalysis
     }
 
     await saveAnalysisRows(gameId, rows)

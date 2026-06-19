@@ -77,7 +77,16 @@ export class StockfishEngine {
     }
 
     let evaluationCp = cp
-    if (mate !== null) evaluationCp = mate > 0 ? 10000 : -10000
+    if (mate !== null) {
+      if (mate > 0) evaluationCp = 10000
+      else if (mate < 0) evaluationCp = -10000
+      else {
+        // mate === 0: the position is already checkmate (side to move is mated).
+        // -0 === 0 in JS so the > 0 check above misses this case.
+        // Use the original turn to decide who wins.
+        evaluationCp = turn === "b" ? 10000 : -10000
+      }
+    }
 
     const bestMatch = bestLine.match(/^bestmove (\S+)/)
     const bestMove = bestMatch && bestMatch[1] !== "(none)" ? bestMatch[1] : ""
