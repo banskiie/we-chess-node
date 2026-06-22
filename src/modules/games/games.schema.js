@@ -32,6 +32,9 @@ export const saveLocalSchema = z
     incrementMs: z.number().int().min(0).default(0),
     playedAt: z.string().datetime().optional(), // ISO 8601
     result: z.enum(["1-0", "0-1", "1/2-1/2"]).optional(),
+    // How the game ended — client sends for resign/timeout; server derives for
+    // checkmate/stalemate/draw from the final position.
+    finishReason: z.string().trim().max(20).optional(),
     moves: z.array(z.string().trim()).optional(), // UCI strings
     pgn: z.string().trim().optional(),
   })

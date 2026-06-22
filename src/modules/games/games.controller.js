@@ -172,6 +172,19 @@ export async function saveLocal(req, res) {
   // position (null if the game wasn't actually finished on the board).
   const result = body.result ? RESULT_TO_ENUM[body.result] : getResult(finalFen)
 
+  // finishReason: client-provided value wins (resign, timeout, draw-offer).
+  // Otherwise derive from the final board state so the analysis screen can
+  // display "by checkmate", "by stalemate", etc. instead of a blank suffix.
+  let finishReason = body.finishReason ?? null
+  if (!finishReason) {
+    if (chess.isCheckmate()) finishReason = "checkmate"
+    else if (chess.isStalemate()) finishReason = "stalemate"
+    else if (chess.isInsufficientMaterial()) finishReason = "draw"
+    else if (chess.isThreefoldRepetition()) finishReason = "draw"
+    else if (chess.isDraw()) finishReason = "draw"
+    else finishReason = "local"
+  }
+
   const game = await saveLocalGame({
     ownerId: req.user.id,
     whiteName: body.whiteName,
@@ -183,6 +196,7 @@ export async function saveLocal(req, res) {
     pgnText,
     finalFen,
     result,
+    finishReason,
   })
 
   enqueueAnalysis(game.id).catch((err) =>

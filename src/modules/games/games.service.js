@@ -83,6 +83,7 @@ export function saveLocalGame({
   pgnText,
   finalFen,
   result,
+  finishReason,
 }) {
   return prisma.game.create({
     data: {
@@ -99,7 +100,7 @@ export function saveLocalGame({
       movesJson: uciMoves,
       pgnText,
       result,
-      finishReason: "local",
+      finishReason: finishReason ?? "local",
       playedAt,
       finishedAt: new Date(),
     },
