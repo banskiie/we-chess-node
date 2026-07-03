@@ -22,6 +22,7 @@ import {
 } from "./games.service.js"
 import { buildPgn, getResult } from "../../utils/chess.js"
 import { enqueueAnalysis } from "../../jobs/queue.js"
+import { emitToUser } from "../../sockets/index.js"
 
 // Convert stored enum result → chess notation the frontend expects
 const RESULT_MAP = { WHITE_WINS: "1-0", BLACK_WINS: "0-1", DRAW: "1/2-1/2" }
@@ -88,8 +89,13 @@ export async function customJoin(req, res) {
   if (result.error === "OWN_GAME") {
     return res.status(400).json({ detail: "You cannot join your own game." })
   }
-  // TODO: notify both players via lobby socket once sockets are wired
-  res.json(serializeGame(result.game))
+
+  // notify both players that the game is ready
+  const game = result.game
+  emitToUser(game.whitePlayer.id, "game_found", { gameId: game.id })
+  emitToUser(game.blackPlayer.id, "game_found", { gameId: game.id })
+
+  res.json(serializeGame(game))
 }
 
 // POST /api/games/:gameId/cancel

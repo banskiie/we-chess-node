@@ -27,6 +27,91 @@ const clientResult = (enumName) =>
 
 const gameRoom = (gameId) => `game:${gameId}`
 
+// ── Authoritative clocks ────────────────────────────────────
+// The server owns the clocks. Stored whiteTimeMs/blackTimeMs are each side's
+// remaining time AS OF the last DB write (updatedAt). The side to move has been
+// spending time since then, so their live remaining = stored − (now − updatedAt).
+// A per-game timer fires a flag-fall if the side to move never plays in time.
+const flagTimers = new Map() // gameId -> setTimeout handle
+
+function clearFlagTimer(gameId) {
+  const t = flagTimers.get(gameId)
+  if (t) {
+    clearTimeout(t)
+    flagTimers.delete(gameId)
+  }
+}
+
+// ── Draw offers ─────────────────────────────────────────────
+// Ephemeral, in-memory only (like flagTimers) — a pending offer doesn't need
+// to survive a server restart, and lapses the moment a move is made.
+const drawOffers = new Map() // gameId -> offering color ('w' | 'b')
+
+function clearDrawOffer(gameId) {
+  drawOffers.delete(gameId)
+}
+
+// Remaining ms for whoever is on move right now, net of current thinking time.
+function liveRemaining(game) {
+  const side = new Chess(game.fen).turn()
+  const base = side === "w" ? game.whiteTimeMs : game.blackTimeMs
+  const elapsed = Date.now() - new Date(game.updatedAt).getTime()
+  return { side, remaining: base - elapsed }
+}
+
+// (Re)arm the flag timer for the side to move. Only meaningful for timed games.
+function armFlagTimer(ns, gameId, remainingMs) {
+  clearFlagTimer(gameId)
+  if (!(remainingMs > 0)) return
+  const t = setTimeout(() => handleFlagFall(ns, gameId), remainingMs)
+  if (t.unref) t.unref()
+  flagTimers.set(gameId, t)
+}
+
+// The side to move ran out of time without playing — they lose on time.
+async function handleFlagFall(ns, gameId) {
+  clearFlagTimer(gameId)
+  clearDrawOffer(gameId)
+  const game = await getGameById(gameId)
+  if (!game || game.status !== "ongoing") return
+
+  const { side, remaining } = liveRemaining(game)
+  if (remaining > 0) {
+    // A move landed between scheduling and firing — re-arm and bail.
+    return armFlagTimer(ns, gameId, remaining)
+  }
+
+  const result = side === "w" ? "BLACK_WINS" : "WHITE_WINS"
+  const whiteTimeMs = side === "w" ? 0 : game.whiteTimeMs
+  const blackTimeMs = side === "b" ? 0 : game.blackTimeMs
+  const pgn = buildPgn(game.movesJson || [], {
+    white: game.whitePlayer?.username,
+    black: game.blackPlayer?.username,
+  })
+  await finishGame(gameId, {
+    fen: game.fen,
+    movesJson: game.movesJson || [],
+    result,
+    pgnText: pgn,
+    whiteTimeMs,
+    blackTimeMs,
+    finishReason: "timeout",
+  })
+  scheduleAnalysis(gameId, game.mode)
+
+  ns.to(gameRoom(gameId)).emit("state_update", {
+    fen: game.fen,
+    lastMove: null,
+    moves: game.movesJson || [],
+    turn: null,
+    status: "finished",
+    result: clientResult(result),
+    whiteTimeMs,
+    blackTimeMs,
+    finishReason: "timeout",
+  })
+}
+
 export function registerGameSocket(io) {
   const ns = io.of("/game")
 
@@ -84,15 +169,34 @@ async function onConnect(ns, socket) {
     turn: board.turn(),
     status: game.status,
     result: clientResult(game.result),
+    finishReason: game.finishReason ?? null,
     whiteTimeMs: game.whiteTimeMs,
     blackTimeMs: game.blackTimeMs,
+    incrementMs: game.incrementMs,
     playerColor: color,
+    whiteName: game.whitePlayer?.username ?? game.whitePlayerName ?? "White",
+    blackName: game.blackPlayer?.username ?? game.blackPlayerName ?? "Black",
     whiteOnline: await isPlayerOnline(gameId, "w"),
     blackOnline: await isPlayerOnline(gameId, "b"),
   })
 
+  // Make sure a flag-fall is scheduled (e.g. after a server restart, or when
+  // the second player joins) so a stalling player still loses on time.
+  if (game.status === "ongoing") {
+    armFlagTimer(ns, gameId, liveRemaining(game).remaining)
+  }
+
+  // Draw offers are in-memory only — re-announce a pending one to a
+  // (re)connecting client so it isn't missed, e.g. after a socket drop.
+  const pendingOffer = drawOffers.get(gameId)
+  if (pendingOffer && pendingOffer !== color) {
+    socket.emit("draw_offered", { by: pendingOffer })
+  }
+
   socket.on("move", (payload) => handleMove(ns, socket, payload))
   socket.on("resign", () => handleResign(ns, socket))
+  socket.on("offer_draw", () => handleOfferDraw(ns, socket))
+  socket.on("draw_response", (payload) => handleDrawResponse(ns, socket, !!payload?.accept))
   socket.on("disconnect", () => onDisconnect(ns, socket))
 }
 
@@ -126,11 +230,64 @@ async function handleMove(ns, socket, payload) {
     return socket.emit("error", { message: "Illegal move." })
   }
 
-  // Increment goes to the player who just moved.
+  // Playing a move implicitly lapses any pending draw offer.
+  clearDrawOffer(gameId)
+
+  // A custom room created with "no time limit" starts both sides at 0 and we
+  // never touch them again — a real timed game always starts > 0, so 0/0 here
+  // unambiguously means untimed (the game would already be over by flag-fall
+  // before a new move could land in the timed 0/0-momentarily case).
+  const untimed = game.whiteTimeMs === 0 && game.blackTimeMs === 0
+
+  // Deduct the time the mover spent thinking (since the last write), then —
+  // if they still had time — add their increment. If the deduction wipes out
+  // their clock, they flagged before completing the move and lose on time.
   let whiteTimeMs = game.whiteTimeMs
   let blackTimeMs = game.blackTimeMs
-  if (turnColor === "w") whiteTimeMs += game.incrementMs
-  else blackTimeMs += game.incrementMs
+  if (!untimed) {
+    const elapsed = Date.now() - new Date(game.updatedAt).getTime()
+    if (turnColor === "w") whiteTimeMs -= elapsed
+    else blackTimeMs -= elapsed
+  }
+
+  const moverTime = turnColor === "w" ? whiteTimeMs : blackTimeMs
+  if (!untimed && moverTime <= 0) {
+    clearFlagTimer(gameId)
+    const result = turnColor === "w" ? "BLACK_WINS" : "WHITE_WINS"
+    if (turnColor === "w") whiteTimeMs = 0
+    else blackTimeMs = 0
+    const pgn = buildPgn(game.movesJson || [], {
+      white: game.whitePlayer?.username,
+      black: game.blackPlayer?.username,
+    })
+    await finishGame(gameId, {
+      fen: game.fen,
+      movesJson: game.movesJson || [],
+      result,
+      pgnText: pgn,
+      whiteTimeMs,
+      blackTimeMs,
+      finishReason: "timeout",
+    })
+    scheduleAnalysis(gameId, game.mode)
+    return ns.to(gameRoom(gameId)).emit("state_update", {
+      fen: game.fen,
+      lastMove: null,
+      moves: game.movesJson || [],
+      turn: null,
+      status: "finished",
+      result: clientResult(result),
+      whiteTimeMs,
+      blackTimeMs,
+      finishReason: "timeout",
+    })
+  }
+
+  // Increment goes to the player who just moved (untimed games never accrue).
+  if (!untimed) {
+    if (turnColor === "w") whiteTimeMs += game.incrementMs
+    else blackTimeMs += game.incrementMs
+  }
 
   const newFen = board.fen()
   const moves = [...(game.movesJson || []), uci]
@@ -151,6 +308,7 @@ async function handleMove(ns, socket, payload) {
   }
 
   if (gameOver) {
+    clearFlagTimer(gameId)
     const pgn = buildPgn(moves, {
       white: game.whitePlayer?.username,
       black: game.blackPlayer?.username,
@@ -167,6 +325,9 @@ async function handleMove(ns, socket, payload) {
     scheduleAnalysis(gameId, game.mode)
   } else {
     await recordMove(gameId, { fen: newFen, movesJson: moves, whiteTimeMs, blackTimeMs })
+    // The clock now passes to the other side; arm their flag-fall. Their stored
+    // time is full (thinking starts at this write), so use it directly.
+    armFlagTimer(ns, gameId, board.turn() === "w" ? whiteTimeMs : blackTimeMs)
   }
 
   ns.to(gameRoom(gameId)).emit("state_update", {
@@ -192,6 +353,8 @@ async function handleResign(ns, socket) {
     return socket.emit("error", { message: "Game is not ongoing." })
   }
 
+  clearFlagTimer(gameId)
+  clearDrawOffer(gameId)
   const result = color === "w" ? "BLACK_WINS" : "WHITE_WINS"
   const pgn = buildPgn(game.movesJson || [], {
     white: game.whitePlayer?.username,
@@ -222,6 +385,66 @@ async function handleResign(ns, socket) {
   })
 }
 
+// ── Draw offer ────────────────────────────────────────────
+async function handleOfferDraw(ns, socket) {
+  const { gameId, color } = socket.data
+  const game = await getGameById(gameId)
+  if (!game || game.status !== "ongoing") {
+    return socket.emit("error", { message: "Game is not ongoing." })
+  }
+  drawOffers.set(gameId, color)
+  ns.to(gameRoom(gameId)).emit("draw_offered", { by: color })
+}
+
+// `accept` — true to end the game as a draw, false to decline. Only the
+// non-offering player may respond to their own pending offer.
+async function handleDrawResponse(ns, socket, accept) {
+  const { gameId, color } = socket.data
+  const offerer = drawOffers.get(gameId)
+  if (!offerer || offerer === color) {
+    return socket.emit("error", { message: "No draw offer to respond to." })
+  }
+  clearDrawOffer(gameId)
+
+  if (!accept) {
+    return ns.to(gameRoom(gameId)).emit("draw_declined", { by: color })
+  }
+
+  const game = await getGameById(gameId)
+  if (!game || game.status !== "ongoing") {
+    return socket.emit("error", { message: "Game is not ongoing." })
+  }
+
+  clearFlagTimer(gameId)
+  const pgn = buildPgn(game.movesJson || [], {
+    white: game.whitePlayer?.username,
+    black: game.blackPlayer?.username,
+  })
+  await finishGame(gameId, {
+    fen: game.fen,
+    movesJson: game.movesJson || [],
+    result: "DRAW",
+    pgnText: pgn,
+    whiteTimeMs: game.whiteTimeMs,
+    blackTimeMs: game.blackTimeMs,
+    finishReason: "agreement",
+  })
+  scheduleAnalysis(gameId, game.mode)
+
+  ns.to(gameRoom(gameId)).emit("state_update", {
+    fen: game.fen,
+    lastMove: null,
+    moves: game.movesJson || [],
+    turn: null,
+    moveNumber: (game.movesJson || []).length,
+    status: "finished",
+    result: clientResult("DRAW"),
+    whiteTimeMs: game.whiteTimeMs,
+    blackTimeMs: game.blackTimeMs,
+    finishReason: "agreement",
+  })
+}
+
 // ── Disconnect → schedule abandonment check ─────────────────
 async function onDisconnect(ns, socket) {
   const data = socket.data
@@ -246,6 +469,8 @@ async function handleAbandonment(ns, gameId) {
   if (!game) return
   if (game.status !== "ongoing" && game.status !== "waiting") return
 
+  clearFlagTimer(gameId)
+  clearDrawOffer(gameId)
   const whiteOnline = await isPlayerOnline(gameId, "w")
   const blackOnline = await isPlayerOnline(gameId, "b")
   if (whiteOnline && blackOnline) return // both back — nothing to do

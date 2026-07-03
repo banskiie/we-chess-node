@@ -1,15 +1,24 @@
+# All-in-one production stack: postgres + redis + the api + the analysis
+# worker, all on one Docker network, built from the shared ./Dockerfile.
+#
+# Run on the deploy target (not your dev machine — it already has its own
+# .env for local dev against the published ports in docker-compose.yml):
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# `$$VAR` below is intentional (not a typo) — a doubled `$$` escapes Compose's
+# own `${VAR}` file-substitution, so the variable is instead expanded by the
+# shell INSIDE the container at healthcheck time, using whatever env_file
+# already injected there. That makes this file work no matter what the env
+# file is named or how compose is invoked — no --env-file flag required.
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    env_file: .env.production
     volumes:
       - chess_node_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -27,7 +36,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    command: sh -c "npx prisma migrate deploy && node src/server.js"
+    # Same underlying commands as `npm start` (see package.json) — migrate
+    # first so a fresh deploy never boots against a stale schema.
+    command: sh -c "npx prisma migrate deploy && npm start"
     restart: unless-stopped
     env_file: .env.production
     ports:
@@ -37,12 +48,21 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8001/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
+  # Separate process for Stockfish analysis jobs (BullMQ) — same command as
+  # `npm run worker` locally. The matchmaking pairing loop runs in-process
+  # inside `api` (see server.js), it does NOT need its own service here.
   worker:
     build:
       context: .
       dockerfile: Dockerfile
-    command: node src/jobs/worker.js
+    command: npm run worker
     restart: unless-stopped
     env_file: .env.production
     depends_on:

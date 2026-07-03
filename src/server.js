@@ -6,6 +6,7 @@ import { redisClient } from './config/redis.js'
 import app from './app.js'
 import { registerLobbySocket } from './sockets/lobby.socket.js'
 import { registerGameSocket } from './sockets/game.socket.js'
+import { setIo } from './sockets/index.js'
 import { startMatchmakingWorker } from './jobs/matchmaking.worker.js'
 
 // ── HTTP server (wraps Express) ───────────────────────────────────────────────
@@ -15,7 +16,9 @@ const httpServer = http.createServer(app)
 // ── Socket.IO ─────────────────────────────────────────────────────────────────
 export const io = new Server(httpServer, {
   cors: {
-    origin: ENV.CORS_ORIGIN,
+    // Mirror app.js: reflect any origin in development (Expo web / devices),
+    // lock down to CORS_ORIGIN in production.
+    origin: ENV.NODE_ENV === 'development' ? true : ENV.CORS_ORIGIN,
     credentials: true,
   },
 })
@@ -28,6 +31,9 @@ const subClient = redisClient.duplicate()   // Redis pub/sub needs two connectio
 subClient.on('error', (err) => console.error('Redis (sub) error:', err))
 
 io.adapter(createAdapter(pubClient, subClient))
+
+// Expose io to REST controllers / workers (emitToUser) before wiring namespaces.
+setIo(io)
 
 // ── Socket namespaces ─────────────────────────────────────────────────────────
 registerLobbySocket(io)

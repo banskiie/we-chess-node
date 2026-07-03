@@ -9,9 +9,10 @@ export const createGameSchema = z.object({
   mode: gameMode,
 })
 
-// POST /games/custom/create
+// POST /games/custom/create — initialTimeMs 0 means "no time limit" (see the
+// `untimed` handling in game.socket.js's handleMove).
 export const customCreateSchema = z.object({
-  initialTimeMs: z.number().int().positive().default(600000),
+  initialTimeMs: z.number().int().min(0).default(600000),
   incrementMs: z.number().int().min(0).default(0),
   startFen: z.string().trim().optional(),
   mode: gameMode,

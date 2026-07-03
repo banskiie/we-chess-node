@@ -25,8 +25,15 @@ export function applyMove(fen, uciMove) {
   const from = uciMove.slice(0, 2)
   const to = uciMove.slice(2, 4)
   const promotion = uciMove.slice(4) || undefined
-  const move = chess.move({ from, to, promotion })
+
+  let move
+  try {
+    move = chess.move({ from, to, promotion })
+  } catch {
+    return null // illegal move → null, as the socket layer expects
+  }
   if (!move) return null
+
   return {
     fen: chess.fen(),
     san: move.san,
