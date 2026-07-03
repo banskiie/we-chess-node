@@ -28,7 +28,7 @@ app.use(cookieParser()) // parse cookies (access_token, refresh_token)
 app.get("/", (req, res) => {
   res.json({
     status: "online",
-    message: "We Chess Life API is running.",
+    message: "We Chess Life Node API is running.",
     version: "1.0",
   })
 })
@@ -36,7 +36,7 @@ app.get("/", (req, res) => {
 app.get("/api", (req, res) => {
   res.json({
     status: "online",
-    message: "We Chess Life API is running.",
+    message: "We Chess Life Node API is running.",
     version: "1.0",
   })
 })
