@@ -115,11 +115,12 @@ async function handleFlagFall(ns, gameId) {
 export function registerGameSocket(io) {
   const ns = io.of("/game")
 
-  // Authenticate the handshake before accepting the connection.
+  // Resolve the handshake's identity but DON'T reject when absent: a valid
+  // token is a player, no token is an anonymous spectator. onConnect decides
+  // player (read/write) vs. spectator (read-only) from whether the user is
+  // actually one of the game's two players.
   ns.use((socket, next) => {
-    const userId = getUserIdFromSocket(socket)
-    if (!userId) return next(new Error("UNAUTHORIZED"))
-    socket.userId = userId
+    socket.userId = getUserIdFromSocket(socket) // may be null → spectator
     next()
   })
 
@@ -145,24 +146,12 @@ async function onConnect(ns, socket) {
 
   const whiteId = game.whitePlayerId
   const blackId = game.blackPlayerId
-  if (userId !== whiteId && userId !== blackId) {
-    socket.emit("error", { message: "You are not a player in this game." })
-    return socket.disconnect(true)
-  }
+  const color = userId === whiteId ? "w" : userId === blackId ? "b" : null
 
-  const color = userId === whiteId ? "w" : "b"
-  socket.data = { gameId, color, userId }
-
-  await setPlayerOnline(gameId, color)
-  socket.join(gameRoom(gameId))
-
-  // Tell everyone in the room this player is now online.
-  ns.to(gameRoom(gameId)).emit("player_status", { color, online: true })
-
-  // Send this client the current board state (for first load / reconnect).
+  // Current board snapshot — sent to whoever connects (player OR spectator).
   const board = new Chess(game.fen)
   const moves = game.movesJson || []
-  socket.emit("state_update", {
+  const snapshot = {
     fen: game.fen,
     moves,
     lastMove: moves.length ? moves[moves.length - 1] : null,
@@ -173,12 +162,34 @@ async function onConnect(ns, socket) {
     whiteTimeMs: game.whiteTimeMs,
     blackTimeMs: game.blackTimeMs,
     incrementMs: game.incrementMs,
-    playerColor: color,
     whiteName: game.whitePlayer?.username ?? game.whitePlayerName ?? "White",
     blackName: game.blackPlayer?.username ?? game.blackPlayerName ?? "Black",
     whiteOnline: await isPlayerOnline(gameId, "w"),
     blackOnline: await isPlayerOnline(gameId, "b"),
-  })
+  }
+
+  // ── Spectator: anyone who isn't one of the two players. Every live game is
+  // publicly watchable by default, so this is READ-ONLY — join the room to
+  // receive live state_update / player_status broadcasts, but register no
+  // move/resign handlers and never touch presence or clocks. ──
+  if (!color) {
+    socket.data = { gameId, color: null, spectator: true }
+    socket.join(gameRoom(gameId))
+    socket.emit("state_update", { ...snapshot, playerColor: null })
+    return
+  }
+
+  // ── Player: read/write seat. ──
+  socket.data = { gameId, color, userId }
+
+  await setPlayerOnline(gameId, color)
+  socket.join(gameRoom(gameId))
+
+  // Tell everyone in the room this player is now online.
+  ns.to(gameRoom(gameId)).emit("player_status", { color, online: true })
+
+  // Send this client the current board state (for first load / reconnect).
+  socket.emit("state_update", { ...snapshot, playerColor: color })
 
   // Make sure a flag-fall is scheduled (e.g. after a server restart, or when
   // the second player joins) so a stalling player still loses on time.

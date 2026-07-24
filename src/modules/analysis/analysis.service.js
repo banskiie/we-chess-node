@@ -1,7 +1,15 @@
 import { Chess } from "chess.js"
 import { prisma } from "../../config/prisma.js"
 
-const ANALYSIS_DEPTH = 18
+// Search depth by use case. Saved-game analysis (the Analysis screen) shows
+// move classifications — best / inaccuracy / blunder — which are derived from
+// centipawn loss and need the accuracy of a deeper search; it also runs once
+// in the background, so the extra time is fine. The PGN Reader only needs the
+// eval bar filled and the user is waiting live, so it uses a shallower, much
+// faster search (see pgnImport). Timing on the lite-single WASM build: an
+// ~80-move game is ~8s at depth 14 vs ~60s at depth 18.
+export const DEFAULT_ANALYSIS_DEPTH = 18
+export const READER_ANALYSIS_DEPTH = 14
 
 // Convert a UCI string ("e2e4" / "e7e8q") into the object chess.js expects.
 function uciToMove(uci) {
@@ -83,7 +91,7 @@ export function createPgnImportGame({
 // (the BullMQ worker) so it stays alive between games; this function never
 // starts or quits it. On mid-run failure it marks 'skipped' and re-throws so
 // BullMQ can retry.
-export async function analyzeGame(gameId, engine) {
+export async function analyzeGame(gameId, engine, depth = DEFAULT_ANALYSIS_DEPTH) {
   const game = await prisma.game.findUnique({ where: { id: gameId } })
   if (!game) {
     console.error(`analyzeGame: game ${gameId} not found`)
@@ -105,11 +113,11 @@ export async function analyzeGame(gameId, engine) {
     const moves = game.movesJson || []
     const rows = []
 
-    console.log(`[analysis] Starting game ${gameId}: ${moves.length} moves at depth ${ANALYSIS_DEPTH}`)
+    console.log(`[analysis] Starting game ${gameId}: ${moves.length} moves at depth ${depth}`)
 
     // Analyze the starting position first so we know the best move available
     // to the player before they commit to their choice.
-    let prevAnalysis = await engine.analyze(board.fen(), ANALYSIS_DEPTH)
+    let prevAnalysis = await engine.analyze(board.fen(), depth)
 
     for (let idx = 0; idx < moves.length; idx++) {
       const playedMove = moves[idx]
@@ -119,7 +127,7 @@ export async function analyzeGame(gameId, engine) {
 
       board.move(uciToMove(playedMove))
 
-      const postAnalysis = await engine.analyze(board.fen(), ANALYSIS_DEPTH)
+      const postAnalysis = await engine.analyze(board.fen(), depth)
       const { evaluationCp: postEval } = postAnalysis
 
       // Centipawn loss from the moving player's perspective (both evals are

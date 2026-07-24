@@ -109,9 +109,15 @@ export function saveLocalGame({
 }
 
 // ── GAME LIBRARY (all of a user's games) ──────────────────
-// Includes online games they played AND local/imported games they own.
+// Includes online games they played AND local games they own.
 // Optional filters: mode, source, status.
-export function listLibraryGames(userId, { mode, source, status } = {}) {
+//
+// "imported" games are EXCLUDED by default: the PGN Reader imports a game for
+// every analyzed upload purely to get an eval bar, which would otherwise flood
+// the user's Recent Games with games they never played. They're still
+// reachable by asking for them explicitly (source: "imported"), e.g. a future
+// dedicated Imported view.
+export function listLibraryGames(userId, { mode, source, status, limit, offset } = {}) {
   return prisma.game.findMany({
     where: {
       OR: [
@@ -120,12 +126,14 @@ export function listLibraryGames(userId, { mode, source, status } = {}) {
         { ownerId: userId },
       ],
       ...(mode ? { mode } : {}),
-      ...(source ? { source } : {}),
+      ...(source ? { source } : { source: { not: "imported" } }),
       ...(status ? { status } : {}),
     },
     include: gameInclude,
     orderBy: { createdAt: "desc" },
-    take: 100,
+    // Infinite scroll: page through the whole history instead of a fixed cap.
+    skip: offset ?? 0,
+    take: limit ?? 20,
   })
 }
 
@@ -189,6 +197,18 @@ export async function cancelCustomGame({ gameId, userId }) {
 // ── READ single ───────────────────────────────────────────
 export function getGameById(id) {
   return prisma.game.findUnique({ where: { id }, include: gameInclude })
+}
+
+// ── Live games (public spectator listing) ─────────────────
+// Every game currently in play, newest activity first. No broadcast gate —
+// by default all ongoing games are publicly watchable on the web.
+export function listLiveGames() {
+  return prisma.game.findMany({
+    where: { status: "ongoing" },
+    include: gameInclude,
+    orderBy: { updatedAt: "desc" },
+    take: 100,
+  })
 }
 
 // ── READ board state (reconnection) ───────────────────────

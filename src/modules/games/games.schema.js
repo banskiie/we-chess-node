@@ -48,9 +48,13 @@ export const broadcastConsentSchema = z.object({
   consent: z.boolean(),
 })
 
-// GET /games/library — optional filters (query string).
+// GET /games/library — optional filters + pagination (query string).
 export const librarySchema = z.object({
   mode: z.enum(["normal", "tournament"]).optional(),
   source: z.enum(["online", "local", "imported"]).optional(),
   status: z.enum(["waiting", "ongoing", "finished", "abandoned"]).optional(),
+  // Infinite-scroll paging: the client asks for `limit` rows starting at
+  // `offset`, and keeps requesting the next page while a full page comes back.
+  limit: z.coerce.number().int().min(1).max(50).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
 })

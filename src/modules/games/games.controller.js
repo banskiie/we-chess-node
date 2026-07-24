@@ -18,6 +18,7 @@ import {
   getCurrentGame,
   saveLocalGame,
   listLibraryGames,
+  listLiveGames,
   setBroadcastConsent,
 } from "./games.service.js"
 import { buildPgn, getResult } from "../../utils/chess.js"
@@ -32,6 +33,39 @@ const RESULT_TO_ENUM = { "1-0": "WHITE_WINS", "0-1": "BLACK_WINS", "1/2-1/2": "D
 function serializeGame(g) {
   if (!g) return g
   return { ...g, result: g.result ? RESULT_MAP[g.result] : null }
+}
+
+// Public spectator shape — only the fields the web's live board needs, with
+// player names resolved and no private/account data leaked. Mirrors the web's
+// `LiveGame` type (web/src/types/api.ts).
+function serializeLiveGame(g) {
+  if (!g) return null
+  return {
+    id: g.id,
+    status: g.status,
+    whiteName: displayName(g.whitePlayer, g.whitePlayerName, "White"),
+    blackName: displayName(g.blackPlayer, g.blackPlayerName, "Black"),
+    fen: g.fen,
+    result: g.result ? RESULT_MAP[g.result] : null,
+    whiteTimeMs: g.whiteTimeMs,
+    blackTimeMs: g.blackTimeMs,
+    updatedAt: g.updatedAt,
+  }
+}
+
+// GET /api/games/live — PUBLIC list of games currently in play. Every ongoing
+// game is watchable by default (no auth, no broadcast opt-in).
+export async function liveList(req, res) {
+  const games = await listLiveGames()
+  res.json(games.map(serializeLiveGame))
+}
+
+// GET /api/games/live/:gameId — PUBLIC snapshot of a single game, for the
+// spectator page's first paint before its live socket attaches.
+export async function liveDetail(req, res) {
+  const game = await getGameById(req.params.gameId)
+  if (!game) return res.status(404).json({ detail: "Not found." })
+  res.json(serializeLiveGame(game))
 }
 
 // "e2e4" / "e7e8q" → the object chess.js expects.

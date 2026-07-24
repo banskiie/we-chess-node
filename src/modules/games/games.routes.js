@@ -11,6 +11,8 @@ import {
   current,
   saveLocal,
   library,
+  liveList,
+  liveDetail,
   downloadPgn,
   broadcastConsent,
 } from "./games.controller.js"
@@ -19,6 +21,11 @@ import {
 import { gameAnalysis } from "../analysis/analysis.controller.js"
 
 const router = Router()
+
+// ── Public spectator routes (no auth — every live game is watchable) ──
+// Must precede the "/:gameId" param route so "/live" isn't captured as an id.
+router.get("/live", liveList)
+router.get("/live/:gameId", liveDetail)
 
 // ── Static paths first (must precede the /:gameId param routes) ──
 router.get("/current", requireAuth, current)

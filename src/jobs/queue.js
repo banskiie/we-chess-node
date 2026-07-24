@@ -14,11 +14,13 @@ export const analysisQueue = new Queue(ANALYSIS_QUEUE, { connection })
 
 // Enqueue a Stockfish analysis. Replaces Django's analyze_game.delay(gameId).
 // jobId = gameId de-duplicates: re-finishing or re-importing the same game
-// won't stack duplicate jobs while one is still pending.
-export async function enqueueAnalysis(gameId) {
+// won't stack duplicate jobs while one is still pending. `depth` is optional —
+// when omitted the worker falls back to the default search depth (saved
+// games); the PGN Reader passes a shallower depth for a faster eval bar.
+export async function enqueueAnalysis(gameId, depth) {
   const job = await analysisQueue.add(
     "analyze",
-    { gameId },
+    { gameId, depth },
     {
       jobId: gameId,
       attempts: 3, // mirrors Celery max_retries=3

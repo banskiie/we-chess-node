@@ -1,6 +1,10 @@
 import { Chess } from "chess.js"
 import { pgnImportSchema } from "./analysis.schema.js"
-import { createPgnImportGame, getGameAnalysis } from "./analysis.service.js"
+import {
+  createPgnImportGame,
+  getGameAnalysis,
+  READER_ANALYSIS_DEPTH,
+} from "./analysis.service.js"
 import { enqueueAnalysis } from "../../jobs/queue.js"
 
 // PGN "Result" header → GameResult enum name (or null for "*"/unknown).
@@ -43,7 +47,9 @@ export async function pgnImport(req, res) {
     blackName: headers.Black && headers.Black !== "?" ? headers.Black : null,
   })
 
-  await enqueueAnalysis(game.id)
+  // Reader imports use a shallower search — the eval bar is filled fast while
+  // the user waits, at a small accuracy cost that doesn't matter for the bar.
+  await enqueueAnalysis(game.id, READER_ANALYSIS_DEPTH)
 
   res.status(202).json({ gameId: game.id })
 }

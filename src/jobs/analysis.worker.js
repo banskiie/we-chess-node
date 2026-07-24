@@ -32,7 +32,7 @@ async function getEngine() {
 const worker = new Worker(
   ANALYSIS_QUEUE,
   async (job) => {
-    const { gameId } = job.data
+    const { gameId, depth } = job.data
     console.log(`Analyzing game ${gameId} (attempt ${job.attemptsMade + 1})`)
 
     // Ensure engine is up; reset its hash tables for a clean game.
@@ -50,7 +50,9 @@ const worker = new Worker(
     // analyzeGame throws on mid-run failure (so BullMQ retries); it never
     // touches the engine lifecycle.
     try {
-      await analyzeGame(gameId, engine)
+      // `depth` is undefined for saved games (queued without one) — analyzeGame
+      // falls back to its default; the PGN Reader queues a shallower depth.
+      await analyzeGame(gameId, engine, depth)
     } catch (err) {
       // If the engine threw, its internal state is unknown — restart next job.
       sharedEngine = null
