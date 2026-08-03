@@ -5,6 +5,7 @@ import {
   customJoinSchema,
   saveLocalSchema,
   broadcastConsentSchema,
+  broadcastCreateSchema,
   librarySchema,
 } from "./games.schema.js"
 import {
@@ -20,6 +21,7 @@ import {
   listLibraryGames,
   listLiveGames,
   setBroadcastConsent,
+  createBroadcastGame,
 } from "./games.service.js"
 import { buildPgn, getResult } from "../../utils/chess.js"
 import { enqueueAnalysis } from "../../jobs/queue.js"
@@ -32,19 +34,50 @@ const RESULT_TO_ENUM = { "1-0": "WHITE_WINS", "0-1": "BLACK_WINS", "1/2-1/2": "D
 
 function serializeGame(g) {
   if (!g) return g
-  return { ...g, result: g.result ? RESULT_MAP[g.result] : null }
+  // `owner` is joined only for internal live-broadcast gating — don't leak it
+  // (or its privacy flag) in authenticated game payloads.
+  const { owner, ...rest } = g
+  return { ...rest, result: g.result ? RESULT_MAP[g.result] : null }
+}
+
+// A user who opted out of broadcasts (privacy).
+const isHidden = (user) => !!user?.hideBroadcastName
+
+// Whether a game is watchable as a live broadcast right now.
+//
+// NOTE: live spectating of ONLINE matches is disabled for now — only local
+// co-op (single-device broadcast) games qualify. A local game is hidden
+// entirely when its OWNER opted out of broadcasts (the same `hideBroadcastName`
+// attribute, applied to the broadcasting device's user). To re-enable online
+// spectating later, allow `source !== "local"` here and restore the
+// `bothHidden` per-side logic below.
+function isLiveWatchable(g) {
+  if (!g) return false
+  if (g.source !== "local") return false // online spectating disabled
+  if (isHidden(g.owner)) return false // owner opted out of broadcasting
+  return true
+}
+
+// (Online-match privacy — kept for when online spectating is re-enabled.)
+// const bothHidden = (g) => isHidden(g.whitePlayer) && isHidden(g.blackPlayer)
+
+// Name shown to spectators for one side: "Anonymous" if that side opted out.
+// (For local games both sides are free-text, so this is a straight passthrough.)
+function liveSideName(player, freeText, fallback) {
+  if (isHidden(player)) return "Anonymous"
+  return displayName(player, freeText, fallback)
 }
 
 // Public spectator shape — only the fields the web's live board needs, with
-// player names resolved and no private/account data leaked. Mirrors the web's
-// `LiveGame` type (web/src/types/api.ts).
+// player names resolved (and hidden players anonymized) and no private/account
+// data leaked. Mirrors the web's `LiveGame` type (web/src/types/api.ts).
 function serializeLiveGame(g) {
   if (!g) return null
   return {
     id: g.id,
     status: g.status,
-    whiteName: displayName(g.whitePlayer, g.whitePlayerName, "White"),
-    blackName: displayName(g.blackPlayer, g.blackPlayerName, "Black"),
+    whiteName: liveSideName(g.whitePlayer, g.whitePlayerName, "White"),
+    blackName: liveSideName(g.blackPlayer, g.blackPlayerName, "Black"),
     fen: g.fen,
     result: g.result ? RESULT_MAP[g.result] : null,
     whiteTimeMs: g.whiteTimeMs,
@@ -53,18 +86,23 @@ function serializeLiveGame(g) {
   }
 }
 
-// GET /api/games/live — PUBLIC list of games currently in play. Every ongoing
-// game is watchable by default (no auth, no broadcast opt-in).
+// GET /api/games/live — PUBLIC list of games currently in play. For now this is
+// ONLY local co-op broadcasts (online-match spectating is disabled), minus any
+// whose owner opted out of broadcasting.
 export async function liveList(req, res) {
-  const games = await listLiveGames()
-  res.json(games.map(serializeLiveGame))
+  const games = await listLiveGames() // already restricted to local, ongoing
+  res.json(games.filter(isLiveWatchable).map(serializeLiveGame))
 }
 
 // GET /api/games/live/:gameId — PUBLIC snapshot of a single game, for the
 // spectator page's first paint before its live socket attaches.
 export async function liveDetail(req, res) {
   const game = await getGameById(req.params.gameId)
-  if (!game) return res.status(404).json({ detail: "Not found." })
+  // 404 for missing, non-local (online spectating disabled), or owner-hidden
+  // games, so a direct link can't reveal a game not meant to be broadcast.
+  if (!isLiveWatchable(game)) {
+    return res.status(404).json({ detail: "Not found." })
+  }
   res.json(serializeLiveGame(game))
 }
 
@@ -172,6 +210,22 @@ export async function current(req, res) {
   const game = await getCurrentGame(req.user.id)
   if (!game) return res.status(204).end()
   res.json(serializeGame(game))
+}
+
+// POST /api/games/local/live — start a live-broadcast single-device game.
+// Returns the created ongoing game (with its id) so the device can connect to
+// the /game socket as the broadcast operator and stream moves.
+export async function createBroadcast(req, res) {
+  const body = broadcastCreateSchema.parse(req.body)
+  const game = await createBroadcastGame({
+    ownerId: req.user.id,
+    whiteName: body.whiteName,
+    blackName: body.blackName,
+    initialTimeMs: body.initialTimeMs,
+    incrementMs: body.incrementMs,
+    startFen: body.startFen,
+  })
+  res.status(201).json(serializeGame(game))
 }
 
 // POST /api/games/local — save a finished single-device game (auto-PGN).

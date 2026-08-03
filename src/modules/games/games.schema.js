@@ -48,6 +48,18 @@ export const broadcastConsentSchema = z.object({
   consent: z.boolean(),
 })
 
+// POST /games/local/live — start a live-broadcast single-device game. The
+// device drives it (both sides + clock) and streams moves over the /game
+// socket; the server just registers it as ongoing so it shows in the public
+// live list, then relays/persists what the device sends.
+export const broadcastCreateSchema = z.object({
+  whiteName: z.string().trim().min(1, "White player name is required.").max(100),
+  blackName: z.string().trim().min(1, "Black player name is required.").max(100),
+  initialTimeMs: z.number().int().min(0).default(600000), // 0 = no time limit
+  incrementMs: z.number().int().min(0).default(0),
+  startFen: z.string().trim().optional(),
+})
+
 // GET /games/library — optional filters + pagination (query string).
 export const librarySchema = z.object({
   mode: z.enum(["normal", "tournament"]).optional(),

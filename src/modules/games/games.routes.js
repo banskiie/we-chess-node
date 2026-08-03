@@ -10,6 +10,7 @@ import {
   list,
   current,
   saveLocal,
+  createBroadcast,
   library,
   liveList,
   liveDetail,
@@ -32,6 +33,7 @@ router.get("/current", requireAuth, current)
 router.get("/library", requireAuth, library)
 router.get("/", requireAuth, list)
 router.post("/create", requireAuth, create)
+router.post("/local/live", requireAuth, createBroadcast)
 router.post("/local", requireAuth, saveLocal)
 router.post("/custom/create", requireAuth, customCreate)
 router.post("/custom/join", requireAuth, customJoin)

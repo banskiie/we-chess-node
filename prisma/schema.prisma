@@ -62,6 +62,10 @@ model User {
   isActive    Boolean   @default(true)
   isStaff     Boolean   @default(false)
   isSuperuser Boolean   @default(false)
+  // Privacy: when true, this user's local co-op games are kept off the live
+  // spectator website (online-match spectating is disabled for now). When online
+  // spectating is re-enabled, this also anonymizes the user in online broadcasts.
+  hideBroadcastName Boolean @default(false)
   lastLogin   DateTime?
   createdAt   DateTime  @default(now())
 

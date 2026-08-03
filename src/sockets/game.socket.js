@@ -5,7 +5,12 @@ import {
   setPlayerOffline,
   isPlayerOnline,
 } from "./presence.js"
-import { getGameById, recordMove, finishGame } from "../modules/games/games.service.js"
+import {
+  getGameById,
+  recordMove,
+  finishGame,
+  deleteBroadcastGame,
+} from "../modules/games/games.service.js"
 import { buildPgn } from "../utils/chess.js"
 import { enqueueAnalysis } from "../jobs/queue.js"
 
@@ -25,7 +30,31 @@ const RESULT_TO_CLIENT = {
 const clientResult = (enumName) =>
   enumName ? RESULT_TO_CLIENT[enumName] : null
 
+// Reverse: client notation ("1-0") → DB enum. Used for device-supplied results
+// on local broadcasts.
+const CLIENT_TO_RESULT = { "1-0": "WHITE_WINS", "0-1": "BLACK_WINS", "1/2-1/2": "DRAW" }
+
 const gameRoom = (gameId) => `game:${gameId}`
+
+// ── Local broadcast operators ───────────────────────────────
+// A live single-device (pass-and-play) game is driven by ONE operator device
+// (the game's owner). We track how many operator sockets are currently attached
+// per game so a transient drop/reconnect doesn't prematurely end a game that's
+// actually still live (mirrors the player-presence idea, but in-memory only).
+const OPERATOR_ABANDON_MS = 45_000
+const operatorCounts = new Map() // gameId -> number of connected operator sockets
+
+function addOperator(gameId) {
+  operatorCounts.set(gameId, (operatorCounts.get(gameId) || 0) + 1)
+}
+function removeOperator(gameId) {
+  const n = (operatorCounts.get(gameId) || 1) - 1
+  if (n <= 0) operatorCounts.delete(gameId)
+  else operatorCounts.set(gameId, n)
+}
+function operatorOnline(gameId) {
+  return (operatorCounts.get(gameId) || 0) > 0
+}
 
 // ── Authoritative clocks ────────────────────────────────────
 // The server owns the clocks. Stored whiteTimeMs/blackTimeMs are each side's
@@ -168,15 +197,67 @@ async function onConnect(ns, socket) {
     blackOnline: await isPlayerOnline(gameId, "b"),
   }
 
+  // ── Broadcast operator: the owner's device driving a live LOCAL (pass-and-
+  // play) game. Not a seated player, but authorised to push moves / end its
+  // OWN broadcast. The device is the source of truth for local games (it owns
+  // the clock and plays both sides), so the server trusts and relays what it
+  // sends rather than re-deriving clocks/flag-fall. ──
+  const isOperator =
+    !color &&
+    userId &&
+    game.source === "local" &&
+    game.ownerId === userId &&
+    game.status === "ongoing"
+
+  if (isOperator) {
+    socket.data = { gameId, operator: true, userId }
+    addOperator(gameId)
+    socket.join(gameRoom(gameId))
+    // Send the current snapshot back (e.g. after an operator reconnect).
+    socket.emit("state_update", { ...snapshot, playerColor: null })
+    socket.on("broadcast_move", (p) => handleBroadcastMove(ns, socket, p))
+    socket.on("broadcast_end", (p) => handleBroadcastEnd(ns, socket, p))
+    socket.on("broadcast_abandon", () => handleBroadcastAbandon(ns, socket))
+    socket.on("disconnect", () => onOperatorDisconnect(ns, socket))
+    return
+  }
+
   // ── Spectator: anyone who isn't one of the two players. Every live game is
   // publicly watchable by default, so this is READ-ONLY — join the room to
   // receive live state_update / player_status broadcasts, but register no
   // move/resign handlers and never touch presence or clocks. ──
   if (!color) {
+    // Live spectating of ONLINE matches is disabled for now — only local co-op
+    // (single-device broadcast) games are publicly watchable. Comment out this
+    // guard to re-enable online spectating.
+    if (game.source !== "local") {
+      socket.emit("error", { message: "This game is not being broadcast." })
+      return socket.disconnect(true)
+    }
+    // Privacy: the owner opted out of broadcasting their local games (same
+    // `hideBroadcastName` attribute, applied to the broadcasting device's user).
+    if (game.owner?.hideBroadcastName) {
+      socket.emit("error", { message: "This game is private." })
+      return socket.disconnect(true)
+    }
     socket.data = { gameId, color: null, spectator: true }
     socket.join(gameRoom(gameId))
+    // Local games use free-text player names (nothing to anonymize per-side).
     socket.emit("state_update", { ...snapshot, playerColor: null })
     return
+
+    /* (Online-match per-side anonymization — kept for when online spectating is
+       re-enabled: show "Anonymous" for whichever side opted out, players still
+       see real names.)
+      const whiteHidden = !!game.whitePlayer?.hideBroadcastName
+      const blackHidden = !!game.blackPlayer?.hideBroadcastName
+      if (whiteHidden && blackHidden) { ...refuse... }
+      socket.emit("state_update", {
+        ...snapshot, playerColor: null,
+        whiteName: whiteHidden ? "Anonymous" : snapshot.whiteName,
+        blackName: blackHidden ? "Anonymous" : snapshot.blackName,
+      })
+    */
   }
 
   // ── Player: read/write seat. ──
@@ -454,6 +535,151 @@ async function handleDrawResponse(ns, socket, accept) {
     blackTimeMs: game.blackTimeMs,
     finishReason: "agreement",
   })
+}
+
+// ── Local broadcast: operator-driven relays ─────────────────
+// The device is authoritative for a local game, so these handlers validate
+// only the shape of the payload, persist it, and relay a state_update to the
+// room's spectators — no legality/clock re-derivation.
+
+function turnFromFen(fen, fallbackMoves) {
+  try {
+    return new Chess(fen).turn()
+  } catch {
+    // Bad FEN — fall back to parity of the move count (even ⇒ white to move).
+    return (fallbackMoves?.length || 0) % 2 === 0 ? "w" : "b"
+  }
+}
+
+async function handleBroadcastMove(ns, socket, payload) {
+  const { gameId } = socket.data
+  const game = await getGameById(gameId)
+  if (!game || game.status !== "ongoing") return
+
+  const fen = typeof payload?.fen === "string" ? payload.fen : game.fen
+  const moves = Array.isArray(payload?.moves) ? payload.moves : game.movesJson || []
+  const whiteTimeMs = Number.isFinite(payload?.whiteTimeMs)
+    ? payload.whiteTimeMs
+    : game.whiteTimeMs
+  const blackTimeMs = Number.isFinite(payload?.blackTimeMs)
+    ? payload.blackTimeMs
+    : game.blackTimeMs
+
+  await recordMove(gameId, { fen, movesJson: moves, whiteTimeMs, blackTimeMs })
+
+  ns.to(gameRoom(gameId)).emit("state_update", {
+    fen,
+    lastMove: payload?.move ?? (moves.length ? moves[moves.length - 1] : null),
+    moves,
+    turn: turnFromFen(fen, moves),
+    moveNumber: moves.length,
+    status: "ongoing",
+    result: null,
+    whiteTimeMs,
+    blackTimeMs,
+  })
+}
+
+async function handleBroadcastEnd(ns, socket, payload) {
+  const { gameId } = socket.data
+  const game = await getGameById(gameId)
+  if (!game || game.status !== "ongoing") return
+
+  const fen = typeof payload?.fen === "string" ? payload.fen : game.fen
+  const moves = Array.isArray(payload?.moves) ? payload.moves : game.movesJson || []
+  const whiteTimeMs = Number.isFinite(payload?.whiteTimeMs)
+    ? payload.whiteTimeMs
+    : game.whiteTimeMs
+  const blackTimeMs = Number.isFinite(payload?.blackTimeMs)
+    ? payload.blackTimeMs
+    : game.blackTimeMs
+  const result = CLIENT_TO_RESULT[payload?.result] ?? null
+  const finishReason =
+    typeof payload?.finishReason === "string" ? payload.finishReason : "local"
+  const pgn = buildPgn(moves, {
+    white: game.whitePlayerName,
+    black: game.blackPlayerName,
+  })
+
+  await finishGame(gameId, {
+    fen,
+    movesJson: moves,
+    result,
+    pgnText: pgn,
+    whiteTimeMs,
+    blackTimeMs,
+    finishReason,
+  })
+  // Local games are casual but still analysable — enqueue like a saved local game.
+  scheduleAnalysis(gameId, game.mode)
+
+  ns.to(gameRoom(gameId)).emit("state_update", {
+    fen,
+    lastMove: null,
+    moves,
+    turn: null,
+    moveNumber: moves.length,
+    status: "finished",
+    result: clientResult(result),
+    whiteTimeMs,
+    blackTimeMs,
+    finishReason,
+  })
+}
+
+// The operator left before the game legitimately finished → don't keep a
+// partial game. Tell watchers it ended, then delete the row entirely.
+async function handleBroadcastAbandon(ns, socket) {
+  const { gameId, userId } = socket.data
+  socket.data.ended = true
+  const game = await getGameById(gameId)
+  if (!game || game.status !== "ongoing") return
+
+  ns.to(gameRoom(gameId)).emit("state_update", {
+    fen: game.fen,
+    lastMove: null,
+    moves: game.movesJson || [],
+    turn: null,
+    status: "abandoned",
+    result: null,
+    whiteTimeMs: game.whiteTimeMs,
+    blackTimeMs: game.blackTimeMs,
+    finishReason: "abandoned",
+  })
+  await deleteBroadcastGame(gameId, userId).catch(() => {})
+}
+
+async function onOperatorDisconnect(ns, socket) {
+  const { gameId, ended } = socket.data
+  removeOperator(gameId)
+  if (ended) return // clean end/abandon already handled it
+  // Grace period for a transient drop / app backgrounding. If no operator has
+  // reconnected and the game is still ongoing, end the broadcast so it stops
+  // showing as live. Idempotent — re-checks presence and status.
+  const timer = setTimeout(() => finalizeStaleBroadcast(ns, gameId), OPERATOR_ABANDON_MS)
+  if (timer.unref) timer.unref()
+}
+
+async function finalizeStaleBroadcast(ns, gameId) {
+  if (operatorOnline(gameId)) return // operator came back — still live
+  const game = await getGameById(gameId)
+  if (!game || game.status !== "ongoing") return
+
+  // Tell any watchers the broadcast ended, then delete the unfinished game so
+  // it neither lingers in the live list nor lands in the owner's library
+  // (an abandoned local game isn't a saved game).
+  ns.to(gameRoom(gameId)).emit("state_update", {
+    fen: game.fen,
+    lastMove: null,
+    moves: game.movesJson || [],
+    turn: null,
+    status: "abandoned",
+    result: null,
+    whiteTimeMs: game.whiteTimeMs,
+    blackTimeMs: game.blackTimeMs,
+    finishReason: "abandoned",
+  })
+  await deleteBroadcastGame(gameId, game.ownerId).catch(() => {})
 }
 
 // ── Disconnect → schedule abandonment check ─────────────────

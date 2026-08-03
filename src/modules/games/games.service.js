@@ -1,9 +1,19 @@
 import { prisma } from "../../config/prisma.js"
 import { isValidFen, getTurn, STARTING_FEN } from "../../utils/chess.js"
 
-// Reusable: only safe player fields are ever joined in
-const playerSelect = { select: { id: true, username: true, rating: true } }
-const gameInclude = { whitePlayer: playerSelect, blackPlayer: playerSelect }
+// Reusable: only safe player fields are ever joined in. `hideBroadcastName` is
+// needed so the live serializers / spectator socket can anonymize (or drop)
+// games whose players opted out of appearing in broadcasts.
+const playerSelect = {
+  select: { id: true, username: true, rating: true, hideBroadcastName: true },
+}
+// `owner` is included so live-broadcast gating can read the owner's privacy flag
+// (local games have no seated User players — the owner is the broadcasting device).
+const gameInclude = {
+  whitePlayer: playerSelect,
+  blackPlayer: playerSelect,
+  owner: playerSelect,
+}
 
 // ── helpers ───────────────────────────────────────────────
 function generateRoomCode() {
@@ -108,6 +118,49 @@ export function saveLocalGame({
   })
 }
 
+// ── CREATE a live single-device broadcast game ────────────
+// A local (pass-and-play) game the device streams live so it shows up in the
+// public spectator list WHILE in progress. Unlike online games, the device
+// owns the clock and plays both sides — the server records it as `ongoing` and
+// then simply relays/persists whatever the device pushes over the /game socket
+// (these are casual, never rated). Registered under `ownerId` (no seated User
+// players), so the /game socket recognises that device as the broadcast operator.
+export function createBroadcastGame({
+  ownerId,
+  whiteName,
+  blackName,
+  initialTimeMs,
+  incrementMs,
+  startFen,
+}) {
+  return prisma.game.create({
+    data: {
+      ownerId,
+      source: "local",
+      status: "ongoing",
+      mode: "normal",
+      whitePlayerName: whiteName,
+      blackPlayerName: blackName,
+      whiteTimeMs: initialTimeMs,
+      blackTimeMs: initialTimeMs,
+      incrementMs,
+      fen: startFen || STARTING_FEN,
+      isBroadcast: true,
+    },
+    include: gameInclude,
+  })
+}
+
+// Delete a broadcast game that was abandoned before it legitimately finished,
+// so it neither lingers in the live list nor clutters the owner's library.
+// Scoped to the owner as a guard. (GameAnalysis rows cascade-delete.)
+export async function deleteBroadcastGame(id, ownerId) {
+  const game = await prisma.game.findUnique({ where: { id } })
+  if (!game || game.ownerId !== ownerId) return { error: "NOT_FOUND" }
+  await prisma.game.delete({ where: { id } })
+  return { ok: true }
+}
+
 // ── GAME LIBRARY (all of a user's games) ──────────────────
 // Includes online games they played AND local games they own.
 // Optional filters: mode, source, status.
@@ -200,11 +253,18 @@ export function getGameById(id) {
 }
 
 // ── Live games (public spectator listing) ─────────────────
-// Every game currently in play, newest activity first. No broadcast gate —
-// by default all ongoing games are publicly watchable on the web.
+// Games currently in play, newest activity first.
+//
+// NOTE: live spectating of ONLINE matches is disabled for now — only local
+// co-op (single-device broadcast) games are publicly watchable. To re-enable
+// online spectating later, drop the `source: "local"` filter (revert to
+// `where: { status: "ongoing" }`).
 export function listLiveGames() {
   return prisma.game.findMany({
-    where: { status: "ongoing" },
+    where: {
+      status: "ongoing",
+      source: "local", // online matches intentionally excluded (see note above)
+    },
     include: gameInclude,
     orderBy: { updatedAt: "desc" },
     take: 100,
