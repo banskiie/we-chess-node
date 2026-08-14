@@ -5,7 +5,14 @@ import { isValidFen, getTurn, STARTING_FEN } from "../../utils/chess.js"
 // needed so the live serializers / spectator socket can anonymize (or drop)
 // games whose players opted out of appearing in broadcasts.
 const playerSelect = {
-  select: { id: true, username: true, rating: true, hideBroadcastName: true },
+  select: {
+    id: true,
+    username: true,
+    rating: true,
+    // Consent to being watched live, and the separate choice to appear by name.
+    allowLiveSpectate: true,
+    hideBroadcastName: true,
+  },
 }
 // `owner` is included so live-broadcast gating can read the owner's privacy flag
 // (local games have no seated User players — the owner is the broadcasting device).
@@ -255,15 +262,23 @@ export function getGameById(id) {
 // ── Live games (public spectator listing) ─────────────────
 // Games currently in play, newest activity first.
 //
-// NOTE: live spectating of ONLINE matches is disabled for now — only local
-// co-op (single-device broadcast) games are publicly watchable. To re-enable
-// online spectating later, drop the `source: "local"` filter (revert to
-// `where: { status: "ongoing" }`).
+// Watchable when SOMEONE involved has opted in: a local game when its owner has,
+// an online match when EITHER player has. Consent is read from the user's
+// current setting rather than a per-game snapshot, so turning it off takes a
+// game you're playing right now off the site immediately.
+//
+// The precise per-source rule lives in isLiveWatchable (games.controller.js);
+// this OR is the DB-level narrowing. It can't over-match: online games have no
+// owner, and local games have no seated players.
 export function listLiveGames() {
   return prisma.game.findMany({
     where: {
       status: "ongoing",
-      source: "local", // online matches intentionally excluded (see note above)
+      OR: [
+        { owner: { allowLiveSpectate: true } },
+        { whitePlayer: { allowLiveSpectate: true } },
+        { blackPlayer: { allowLiveSpectate: true } },
+      ],
     },
     include: gameInclude,
     orderBy: { updatedAt: "desc" },

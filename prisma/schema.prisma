@@ -62,9 +62,14 @@ model User {
   isActive    Boolean   @default(true)
   isStaff     Boolean   @default(false)
   isSuperuser Boolean   @default(false)
-  // Privacy: when true, this user's local co-op games are kept off the live
-  // spectator website (online-match spectating is disabled for now). When online
-  // spectating is re-enabled, this also anonymizes the user in online broadcasts.
+  // Consent: when true, games this user plays may be watched live on the
+  // spectator website. A game goes live if EITHER player has this on, so one
+  // player can open a game up without the other — see hideBroadcastName, which
+  // is what protects a player who hasn't opted in.
+  allowLiveSpectate Boolean @default(false)
+  // Privacy: when true, this user's name is withheld from live views. Under the
+  // either-player rule above, this is what a player who did NOT consent relies
+  // on: the game can still be watched, but they appear as "Anonymous".
   hideBroadcastName Boolean @default(false)
   lastLogin   DateTime?
   createdAt   DateTime  @default(now())

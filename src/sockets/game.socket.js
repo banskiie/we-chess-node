@@ -227,37 +227,35 @@ async function onConnect(ns, socket) {
   // receive live state_update / player_status broadcasts, but register no
   // move/resign handlers and never touch presence or clocks. ──
   if (!color) {
-    // Live spectating of ONLINE matches is disabled for now — only local co-op
-    // (single-device broadcast) games are publicly watchable. Comment out this
-    // guard to re-enable online spectating.
-    if (game.source !== "local") {
+    // Consent to being watched: the OWNER for a local co-op game (no seated
+    // players to ask), or EITHER player for an online match. Must match
+    // isLiveWatchable in games.controller.js — the REST snapshot and this socket
+    // are two doors into the same game, and a mismatch means one of them leaks.
+    const watchable =
+      game.source === "local"
+        ? !!game.owner?.allowLiveSpectate
+        : !!game.whitePlayer?.allowLiveSpectate || !!game.blackPlayer?.allowLiveSpectate
+    if (!watchable) {
       socket.emit("error", { message: "This game is not being broadcast." })
       return socket.disconnect(true)
     }
-    // Privacy: the owner opted out of broadcasting their local games (same
-    // `hideBroadcastName` attribute, applied to the broadcasting device's user).
-    if (game.owner?.hideBroadcastName) {
-      socket.emit("error", { message: "This game is private." })
-      return socket.disconnect(true)
-    }
+
     socket.data = { gameId, color: null, spectator: true }
     socket.join(gameRoom(gameId))
-    // Local games use free-text player names (nothing to anonymize per-side).
-    socket.emit("state_update", { ...snapshot, playerColor: null })
-    return
 
-    /* (Online-match per-side anonymization — kept for when online spectating is
-       re-enabled: show "Anonymous" for whichever side opted out, players still
-       see real names.)
-      const whiteHidden = !!game.whitePlayer?.hideBroadcastName
-      const blackHidden = !!game.blackPlayer?.hideBroadcastName
-      if (whiteHidden && blackHidden) { ...refuse... }
-      socket.emit("state_update", {
-        ...snapshot, playerColor: null,
-        whiteName: whiteHidden ? "Anonymous" : snapshot.whiteName,
-        blackName: blackHidden ? "Anonymous" : snapshot.blackName,
-      })
-    */
+    // Per-side anonymization: a player who didn't consent, or who simply doesn't
+    // want to be named, shows as "Anonymous" to spectators. Seated players keep
+    // seeing real names — this substitution is only on the spectator branch.
+    // (Local games use free-text names, so there's nothing to anonymize.)
+    const whiteHidden = !!game.whitePlayer?.hideBroadcastName
+    const blackHidden = !!game.blackPlayer?.hideBroadcastName
+    socket.emit("state_update", {
+      ...snapshot,
+      playerColor: null,
+      ...(whiteHidden ? { whiteName: "Anonymous" } : null),
+      ...(blackHidden ? { blackName: "Anonymous" } : null),
+    })
+    return
   }
 
   // ── Player: read/write seat. ──

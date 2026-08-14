@@ -40,28 +40,34 @@ function serializeGame(g) {
   return { ...rest, result: g.result ? RESULT_MAP[g.result] : null }
 }
 
-// A user who opted out of broadcasts (privacy).
+// A user who opted out of appearing by name in broadcasts (privacy).
 const isHidden = (user) => !!user?.hideBroadcastName
+// A user who consented to their games being watched live.
+const allowsLive = (user) => !!user?.allowLiveSpectate
 
 // Whether a game is watchable as a live broadcast right now.
 //
-// NOTE: live spectating of ONLINE matches is disabled for now — only local
-// co-op (single-device broadcast) games qualify. A local game is hidden
-// entirely when its OWNER opted out of broadcasts (the same `hideBroadcastName`
-// attribute, applied to the broadcasting device's user). To re-enable online
-// spectating later, allow `source !== "local"` here and restore the
-// `bothHidden` per-side logic below.
+// EITHER player is enough for an online match: one player can open a game up
+// without the other agreeing. That's deliberate, and `hideBroadcastName` is what
+// protects the player who didn't — the game is watchable, but they appear as
+// "Anonymous" (see liveSideName).
+//
+// A local co-op game has no seated players, so consent comes from the OWNER —
+// the account on the broadcasting device.
+//
+// Read from the user's live setting rather than the game's whiteBroadcastConsent
+// columns, so switching it off pulls a game you're playing right now off the
+// site instead of applying only to your next one.
 function isLiveWatchable(g) {
   if (!g) return false
-  if (g.source !== "local") return false // online spectating disabled
-  if (isHidden(g.owner)) return false // owner opted out of broadcasting
-  return true
+  if (g.status !== "ongoing") return false
+  if (g.source === "local") return allowsLive(g.owner)
+  return allowsLive(g.whitePlayer) || allowsLive(g.blackPlayer)
 }
 
-// (Online-match privacy — kept for when online spectating is re-enabled.)
-// const bothHidden = (g) => isHidden(g.whitePlayer) && isHidden(g.blackPlayer)
-
-// Name shown to spectators for one side: "Anonymous" if that side opted out.
+// Name shown to spectators for one side: "Anonymous" if that side opted out of
+// appearing by name. This is what makes the either-player rule tolerable — a
+// player whose opponent opened the game up is watchable, but need not be named.
 // (For local games both sides are free-text, so this is a straight passthrough.)
 function liveSideName(player, freeText, fallback) {
   if (isHidden(player)) return "Anonymous"
@@ -86,11 +92,10 @@ function serializeLiveGame(g) {
   }
 }
 
-// GET /api/games/live — PUBLIC list of games currently in play. For now this is
-// ONLY local co-op broadcasts (online-match spectating is disabled), minus any
-// whose owner opted out of broadcasting.
+// GET /api/games/live — PUBLIC list of games currently in play: local co-op
+// broadcasts whose owner opted in, and online matches where either player did.
 export async function liveList(req, res) {
-  const games = await listLiveGames() // already restricted to local, ongoing
+  const games = await listLiveGames() // ongoing, narrowed to opted-in players
   res.json(games.filter(isLiveWatchable).map(serializeLiveGame))
 }
 
@@ -98,8 +103,8 @@ export async function liveList(req, res) {
 // spectator page's first paint before its live socket attaches.
 export async function liveDetail(req, res) {
   const game = await getGameById(req.params.gameId)
-  // 404 for missing, non-local (online spectating disabled), or owner-hidden
-  // games, so a direct link can't reveal a game not meant to be broadcast.
+  // 404 for anything nobody consented to, so a direct link can't reveal a game
+  // not meant to be watched — the share link is only as public as the setting.
   if (!isLiveWatchable(game)) {
     return res.status(404).json({ detail: "Not found." })
   }

@@ -30,6 +30,8 @@ export const updateUserSchema = z
       .min(3, 'Username must be at least 3 characters.')
       .max(50, 'Username must be at most 50 characters.'),
     email: z.email('Must be a valid email address.'),
+    // Consent toggle: allow this user's games to be watched live.
+    allowLiveSpectate: z.boolean(),
     // Privacy toggle: hide this user's name in live broadcasts.
     hideBroadcastName: z.boolean(),
   })
