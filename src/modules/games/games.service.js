@@ -79,6 +79,7 @@ export async function createCustomGame({
       blackTimeMs: initialTimeMs,
       incrementMs,
       fen: startFen || STARTING_FEN,
+      startFen: startFen || null,
     },
     include: gameInclude,
   })
@@ -99,6 +100,7 @@ export function saveLocalGame({
   uciMoves,
   pgnText,
   finalFen,
+  startFen,
   result,
   finishReason,
 }) {
@@ -114,6 +116,9 @@ export function saveLocalGame({
       blackTimeMs: initialTimeMs,
       incrementMs,
       fen: finalFen,
+      // Kept so the stored movesJson can be replayed later — from the right
+      // board. Null for a normal game.
+      startFen: startFen || null,
       movesJson: uciMoves,
       pgnText,
       result,
@@ -140,6 +145,11 @@ export function createBroadcastGame({
   incrementMs,
   startFen,
 }) {
+  // Validated here as well as on the custom-online path: a bad FEN would be
+  // written straight into `fen` and every later replay would throw.
+  if (startFen && !isValidFen(startFen)) {
+    return Promise.reject(new Error("INVALID_FEN"))
+  }
   return prisma.game.create({
     data: {
       ownerId,
@@ -152,6 +162,7 @@ export function createBroadcastGame({
       blackTimeMs: initialTimeMs,
       incrementMs,
       fen: startFen || STARTING_FEN,
+      startFen: startFen || null,
       isBroadcast: true,
     },
     include: gameInclude,

@@ -74,9 +74,12 @@ export function movesToPgn(uciMoves) {
 // `date` defaults to today in PGN format (YYYY.MM.DD).
 export function buildPgn(
   uciMoves,
-  { white = "Unknown", black = "Unknown", date } = {},
+  { white = "Unknown", black = "Unknown", date, startFen } = {},
 ) {
-  const chess = new Chess()
+  // A game that didn't start from the standard position MUST carry SetUp/FEN
+  // headers, or the PGN replays from the wrong board wherever it's opened.
+  // chess.js emits those itself once constructed with a FEN.
+  const chess = startFen ? new Chess(startFen) : new Chess()
   chess.header(
     "Event",
     "Online Game",

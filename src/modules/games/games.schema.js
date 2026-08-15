@@ -38,6 +38,10 @@ export const saveLocalSchema = z
     finishReason: z.string().trim().max(20).optional(),
     moves: z.array(z.string().trim()).optional(), // UCI strings
     pgn: z.string().trim().optional(),
+    // Position the game started from, when it wasn't the standard one. The
+    // moves are replayed from here — without it a custom-position game would
+    // fail to replay, or worse, replay into a different game entirely.
+    startFen: z.string().trim().optional(),
   })
   .refine((d) => (d.moves && d.moves.length > 0) || (d.pgn && d.pgn.length > 0), {
     message: "Provide either a non-empty moves[] array or a pgn string.",

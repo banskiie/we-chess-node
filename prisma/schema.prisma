@@ -108,6 +108,11 @@ model Game {
   analysisEngine AnalysisEngine @default(stockfish)
   result         GameResult?
   fen            String         @default("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+  // The position the game STARTED from, when it wasn't the standard one.
+  // `fen` above is the current position and can't stand in for it: rebuilding
+  // the PGN means replaying movesJson, which throws on the first move if it
+  // starts from the wrong board. Null = standard start.
+  startFen       String?
   movesJson      Json           @default("[]")
   pgnText        String         @default("")
   whiteTimeMs    Int            @default(600000)

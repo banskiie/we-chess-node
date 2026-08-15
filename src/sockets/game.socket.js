@@ -116,6 +116,7 @@ async function handleFlagFall(ns, gameId) {
   const pgn = buildPgn(game.movesJson || [], {
     white: game.whitePlayer?.username,
     black: game.blackPlayer?.username,
+    startFen: game.startFen ?? undefined,
   })
   await finishGame(gameId, {
     fen: game.fen,
@@ -349,6 +350,7 @@ async function handleMove(ns, socket, payload) {
     const pgn = buildPgn(game.movesJson || [], {
       white: game.whitePlayer?.username,
       black: game.blackPlayer?.username,
+      startFen: game.startFen ?? undefined,
     })
     await finishGame(gameId, {
       fen: game.fen,
@@ -402,6 +404,7 @@ async function handleMove(ns, socket, payload) {
     const pgn = buildPgn(moves, {
       white: game.whitePlayer?.username,
       black: game.blackPlayer?.username,
+      startFen: game.startFen ?? undefined,
     })
     await finishGame(gameId, {
       fen: newFen,
@@ -449,6 +452,7 @@ async function handleResign(ns, socket) {
   const pgn = buildPgn(game.movesJson || [], {
     white: game.whitePlayer?.username,
     black: game.blackPlayer?.username,
+    startFen: game.startFen ?? undefined,
   })
   await finishGame(gameId, {
     fen: game.fen,
@@ -509,6 +513,7 @@ async function handleDrawResponse(ns, socket, accept) {
   const pgn = buildPgn(game.movesJson || [], {
     white: game.whitePlayer?.username,
     black: game.blackPlayer?.username,
+    startFen: game.startFen ?? undefined,
   })
   await finishGame(gameId, {
     fen: game.fen,
@@ -597,6 +602,7 @@ async function handleBroadcastEnd(ns, socket, payload) {
   const pgn = buildPgn(moves, {
     white: game.whitePlayerName,
     black: game.blackPlayerName,
+    startFen: game.startFen ?? undefined,
   })
 
   await finishGame(gameId, {

@@ -238,8 +238,12 @@ export async function saveLocal(req, res) {
   const body = saveLocalSchema.parse(req.body)
 
   // Replay/validate the game with chess.js to derive moves, final FEN and PGN.
+  // Starts from body.startFen when the game didn't begin from the standard
+  // position — replaying a set-up game from the normal start either throws or
+  // silently produces a different game.
   const chess = new Chess()
   try {
+    if (body.startFen) chess.load(body.startFen)
     if (body.moves && body.moves.length > 0) {
       for (const uci of body.moves) chess.move(uciToMove(uci))
     } else {
@@ -265,6 +269,7 @@ export async function saveLocal(req, res) {
     date: body.playedAt
       ? body.playedAt.slice(0, 10).replace(/-/g, ".")
       : undefined,
+    startFen: body.startFen,
   })
 
   // Result: prefer the client-supplied one; otherwise derive from the final
@@ -294,6 +299,7 @@ export async function saveLocal(req, res) {
     uciMoves,
     pgnText,
     finalFen,
+    startFen: body.startFen,
     result,
     finishReason,
   })
@@ -334,6 +340,7 @@ export async function downloadPgn(req, res) {
       : buildPgn(game.movesJson || [], {
           white: displayName(game.whitePlayer, game.whitePlayerName, "White"),
           black: displayName(game.blackPlayer, game.blackPlayerName, "Black"),
+          startFen: game.startFen ?? undefined,
         })
 
   // TODO(phase 2): enforce the free-tier download limit (5) and increment the
