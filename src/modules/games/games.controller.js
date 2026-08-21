@@ -47,22 +47,26 @@ const allowsLive = (user) => !!user?.allowLiveSpectate
 
 // Whether a game is watchable as a live broadcast right now.
 //
-// EITHER player is enough for an online match: one player can open a game up
-// without the other agreeing. That's deliberate, and `hideBroadcastName` is what
-// protects the player who didn't — the game is watchable, but they appear as
-// "Anonymous" (see liveSideName).
+// ONLINE matches are NOT watchable. Every spectator holds an open socket and
+// receives every state_update, and an online match can draw an audience the two
+// players never sized for — so the load is unbounded in a way a local co-op
+// broadcast (whose traffic the owning device already drives) is not.
 //
-// A local co-op game has no seated players, so consent comes from the OWNER —
-// the account on the broadcasting device.
+// A local game has no seated players, so consent comes from the OWNER — the
+// account on the broadcasting device. Read from that user's current setting
+// rather than the game's whiteBroadcastConsent columns, so switching it off
+// pulls a game in progress off the site instead of applying only to the next.
 //
-// Read from the user's live setting rather than the game's whiteBroadcastConsent
-// columns, so switching it off pulls a game you're playing right now off the
-// site instead of applying only to your next one.
+// To re-enable online spectating: drop the source check below, restore the
+// either-player rule (allowsLive(whitePlayer) || allowsLive(blackPlayer)),
+// widen listLiveGames' OR to the player relations, and lift the matching guard
+// in the /game socket's spectator branch — its per-side anonymisation is
+// already written for that case.
 function isLiveWatchable(g) {
   if (!g) return false
   if (g.status !== "ongoing") return false
-  if (g.source === "local") return allowsLive(g.owner)
-  return allowsLive(g.whitePlayer) || allowsLive(g.blackPlayer)
+  if (g.source !== "local") return false // online spectating disabled
+  return allowsLive(g.owner)
 }
 
 // Name shown to spectators for one side: "Anonymous" if that side opted out of

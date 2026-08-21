@@ -273,23 +273,20 @@ export function getGameById(id) {
 // ── Live games (public spectator listing) ─────────────────
 // Games currently in play, newest activity first.
 //
-// Watchable when SOMEONE involved has opted in: a local game when its owner has,
-// an online match when EITHER player has. Consent is read from the user's
-// current setting rather than a per-game snapshot, so turning it off takes a
-// game you're playing right now off the site immediately.
+// Local co-op broadcasts whose owner opted in. Online matches are excluded —
+// see isLiveWatchable in games.controller.js for the reasoning, and for exactly
+// what to change to bring them back.
 //
-// The precise per-source rule lives in isLiveWatchable (games.controller.js);
-// this OR is the DB-level narrowing. It can't over-match: online games have no
-// owner, and local games have no seated players.
+// Consent is read from the owner's current setting rather than a per-game
+// snapshot, so turning it off takes a game in progress off the site at once.
 export function listLiveGames() {
   return prisma.game.findMany({
     where: {
       status: "ongoing",
-      OR: [
-        { owner: { allowLiveSpectate: true } },
-        { whitePlayer: { allowLiveSpectate: true } },
-        { blackPlayer: { allowLiveSpectate: true } },
-      ],
+      // Local co-op broadcasts only — online spectating is off (see
+      // isLiveWatchable in games.controller.js for why, and how to restore it).
+      source: "local",
+      owner: { allowLiveSpectate: true },
     },
     include: gameInclude,
     orderBy: { updatedAt: "desc" },

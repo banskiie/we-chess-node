@@ -228,14 +228,15 @@ async function onConnect(ns, socket) {
   // receive live state_update / player_status broadcasts, but register no
   // move/resign handlers and never touch presence or clocks. ──
   if (!color) {
-    // Consent to being watched: the OWNER for a local co-op game (no seated
-    // players to ask), or EITHER player for an online match. Must match
-    // isLiveWatchable in games.controller.js — the REST snapshot and this socket
-    // are two doors into the same game, and a mismatch means one of them leaks.
-    const watchable =
-      game.source === "local"
-        ? !!game.owner?.allowLiveSpectate
-        : !!game.whitePlayer?.allowLiveSpectate || !!game.blackPlayer?.allowLiveSpectate
+    // Consent to being watched. ONLINE matches are refused outright: each
+    // spectator is an open socket taking every state_update, and an online
+    // match's audience is unbounded. Local co-op broadcasts stay watchable when
+    // their OWNER opted in (there are no seated players to ask).
+    //
+    // Must match isLiveWatchable in games.controller.js — the REST snapshot and
+    // this socket are two doors into the same game, and a mismatch means one of
+    // them leaks what the other refuses.
+    const watchable = game.source === "local" && !!game.owner?.allowLiveSpectate
     if (!watchable) {
       socket.emit("error", { message: "This game is not being broadcast." })
       return socket.disconnect(true)
