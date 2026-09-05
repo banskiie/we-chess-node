@@ -62,10 +62,12 @@ model User {
   isActive    Boolean   @default(true)
   isStaff     Boolean   @default(false)
   isSuperuser Boolean   @default(false)
-  // Consent: when true, games this user plays may be watched live on the
-  // spectator website. A game goes live if EITHER player has this on, so one
-  // player can open a game up without the other — see hideBroadcastName, which
-  // is what protects a player who hasn't opted in.
+  // Consent, covering two things that travel together: games this user plays
+  // may be watched live on the spectator website, and their FINISHED online
+  // games may be downloaded as PGN by other players (see downloadPgn). A game
+  // is covered if EITHER player has this on, so one player can open a game up
+  // without the other — see hideBroadcastName, which is what protects a player
+  // who hasn't opted in.
   allowLiveSpectate Boolean @default(false)
   // Privacy: when true, this user's name is withheld from live views. Under the
   // either-player rule above, this is what a player who did NOT consent relies

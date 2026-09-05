@@ -74,7 +74,7 @@ export function movesToPgn(uciMoves) {
 // `date` defaults to today in PGN format (YYYY.MM.DD).
 export function buildPgn(
   uciMoves,
-  { white = "Unknown", black = "Unknown", date, startFen } = {},
+  { white = "Unknown", black = "Unknown", date, startFen, result } = {},
 ) {
   // A game that didn't start from the standard position MUST carry SetUp/FEN
   // headers, or the PGN replays from the wrong board wherever it's opened.
@@ -90,6 +90,10 @@ export function buildPgn(
     "Date",
     date || new Date().toISOString().slice(0, 10).replace(/-/g, "."),
   )
+  // Part of the seven-tag roster, and a downloaded game that does not say how
+  // it ended is a worse record than it needs to be. Optional: a game still in
+  // progress has no result to state.
+  if (result) chess.header("Result", result)
   for (const uci of uciMoves) {
     chess.move({
       from: uci.slice(0, 2),

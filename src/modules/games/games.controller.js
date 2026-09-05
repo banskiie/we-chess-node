@@ -24,6 +24,7 @@ import {
   createBroadcastGame,
 } from "./games.service.js"
 import { buildPgn, getResult } from "../../utils/chess.js"
+import { findUserById } from "../auth/auth.service.js"
 import { enqueueAnalysis } from "../../jobs/queue.js"
 import { emitToUser } from "../../sockets/index.js"
 
@@ -327,28 +328,57 @@ export async function downloadPgn(req, res) {
   const game = await getGameById(req.params.gameId)
   if (!game) return res.status(404).json({ detail: "Not found." })
 
-  // Only a participant or the owner may download.
+  // Your own game: always yours to take, on any tier.
   const uid = req.user.id
-  const allowed =
+  const isParticipant =
     game.whitePlayerId === uid ||
     game.blackPlayerId === uid ||
     game.ownerId === uid
-  if (!allowed) {
-    return res.status(403).json({ detail: "You cannot download this game." })
+
+  if (!isParticipant) {
+    // Someone else's game. Two conditions, checked in this order so the
+    // message is honest: a game nobody opened up is not available to anyone,
+    // and telling a free account to upgrade for it would be selling something
+    // that wouldn't work.
+    //
+    // Local and imported games are excluded outright — those are a private
+    // library someone uploaded, not a public record of a match that happened.
+    const consented =
+      !!game.whitePlayer?.allowLiveSpectate || !!game.blackPlayer?.allowLiveSpectate
+    const shareable =
+      game.source === "online" && game.status === "finished" && consented
+    if (!shareable) {
+      return res.status(403).json({ detail: "You cannot download this game." })
+    }
+    const account = await findUserById(uid)
+    if (!account?.isPremium) {
+      return res.status(403).json({
+        detail: "Downloading other players' games is part of We Chess Premium.",
+        code: "premium_required",
+      })
+    }
   }
 
-  // Guarantee a PGN even for older rows that never stored one.
+  // Names as this downloader is entitled to see them. A player who asked not
+  // to be named is "Anonymous" to everyone but the people who were in the game
+  // — the same substitution the live views make.
+  const white = displayName(game.whitePlayer, game.whitePlayerName, "White")
+  const black = displayName(game.blackPlayer, game.blackPlayerName, "Black")
+  const anonymize = !isParticipant
+
+  // A STORED pgnText carries the real names, so it can only be served to
+  // someone entitled to them. Everyone else gets one rebuilt from the moves,
+  // which is also what guarantees a PGN for older rows that never stored one.
   const pgn =
-    game.pgnText && game.pgnText.trim()
+    !anonymize && game.pgnText && game.pgnText.trim()
       ? game.pgnText
       : buildPgn(game.movesJson || [], {
-          white: displayName(game.whitePlayer, game.whitePlayerName, "White"),
-          black: displayName(game.blackPlayer, game.blackPlayerName, "Black"),
+          white: anonymize && isHidden(game.whitePlayer) ? "Anonymous" : white,
+          black: anonymize && isHidden(game.blackPlayer) ? "Anonymous" : black,
           startFen: game.startFen ?? undefined,
+          result: game.result ? RESULT_MAP[game.result] : undefined,
+          date: game.createdAt?.toISOString().slice(0, 10).replace(/-/g, "."),
         })
-
-  // TODO(phase 2): enforce the free-tier download limit (5) and increment the
-  // user's download counter here before sending.
 
   res.setHeader("Content-Type", "application/x-chess-pgn")
   res.setHeader(
