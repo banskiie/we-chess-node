@@ -11,6 +11,8 @@ import {
   finishGame,
   deleteBroadcastGame,
 } from "../modules/games/games.service.js"
+import { isWatchableBy, SPECTATOR_CAP } from "../modules/games/watchable.js"
+import { findUserById } from "../modules/auth/auth.service.js"
 import { buildPgn } from "../utils/chess.js"
 import { enqueueAnalysis } from "../jobs/queue.js"
 
@@ -228,17 +230,27 @@ async function onConnect(ns, socket) {
   // receive live state_update / player_status broadcasts, but register no
   // move/resign handlers and never touch presence or clocks. ──
   if (!color) {
-    // Consent to being watched. ONLINE matches are refused outright: each
-    // spectator is an open socket taking every state_update, and an online
-    // match's audience is unbounded. Local co-op broadcasts stay watchable when
-    // their OWNER opted in (there are no seated players to ask).
+    // Consent to being watched, decided by the SAME function the REST listing
+    // and snapshot use (watchable.js). These are two doors into one game, and
+    // when the rule was written out twice a mismatch meant one of them leaked
+    // what the other refused.
     //
-    // Must match isLiveWatchable in games.controller.js — the REST snapshot and
-    // this socket are two doors into the same game, and a mismatch means one of
-    // them leaks what the other refuses.
-    const watchable = game.source === "local" && !!game.owner?.allowLiveSpectate
-    if (!watchable) {
+    // A local broadcast is free to watch. An ONLINE match needs the paid tier,
+    // which is what bounds an otherwise unbounded audience: every spectator
+    // holds an open socket taking every state_update.
+    const account = userId ? await findUserById(userId) : null
+    if (!isWatchableBy(game, { premium: !!account?.isPremium })) {
       socket.emit("error", { message: "This game is not being broadcast." })
+      return socket.disconnect(true)
+    }
+
+    // And bounded again per game, which is the number that matters — one
+    // popular match is what turns a broadcast into a load problem. The two
+    // seated players and the operator are in this room too, so the cap is on
+    // watchers rather than on the room.
+    const room = ns.adapter.rooms.get(gameRoom(gameId))
+    if ((room?.size ?? 0) >= SPECTATOR_CAP + 3) {
+      socket.emit("error", { message: "This game already has as many watchers as it can carry." })
       return socket.disconnect(true)
     }
 

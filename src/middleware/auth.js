@@ -23,6 +23,30 @@ export function requireAuth(req, res, next) {
 }
 
 /**
+ * Identify the caller if they sent a token, and carry on either way.
+ *
+ * For routes that are public but serve MORE to a signed-in account — the live
+ * snapshot is public for local broadcasts, and also returns online games to a
+ * premium caller. An invalid token is treated as no token rather than an error:
+ * the route works without one, so failing it would make a stale token worse
+ * than no session at all.
+ */
+export function optionalAuth(req, _res, next) {
+  const token =
+    req.cookies?.[ENV.AUTH_COOKIE_NAME] ||
+    req.headers.authorization?.replace('Bearer ', '') ||
+    req.query.token
+  if (token) {
+    try {
+      req.user = { id: jwt.verify(token, ENV.JWT_SECRET).sub }
+    } catch {
+      // no session; the route still runs
+    }
+  }
+  next()
+}
+
+/**
  * Gate a route on the paid tier. Chain AFTER requireAuth.
  *
  * requireAuth attaches only an id, so this is the first place that needs the

@@ -25,6 +25,7 @@ import {
 } from "./games.service.js"
 import { buildPgn, getResult } from "../../utils/chess.js"
 import { findUserById } from "../auth/auth.service.js"
+import { isWatchableBy } from "./watchable.js"
 import { enqueueAnalysis } from "../../jobs/queue.js"
 import { emitToUser } from "../../sockets/index.js"
 
@@ -43,31 +44,16 @@ function serializeGame(g) {
 
 // A user who opted out of appearing by name in broadcasts (privacy).
 const isHidden = (user) => !!user?.hideBroadcastName
-// A user who consented to their games being watched live.
-const allowsLive = (user) => !!user?.allowLiveSpectate
 
-// Whether a game is watchable as a live broadcast right now.
+// Consent is read from the player's CURRENT setting rather than the game's
+// whiteBroadcastConsent columns (see watchable.js), so switching it off pulls a
+// game in progress off the site instead of applying only to the next one.
 //
-// ONLINE matches are NOT watchable. Every spectator holds an open socket and
-// receives every state_update, and an online match can draw an audience the two
-// players never sized for — so the load is unbounded in a way a local co-op
-// broadcast (whose traffic the owning device already drives) is not.
-//
-// A local game has no seated players, so consent comes from the OWNER — the
-// account on the broadcasting device. Read from that user's current setting
-// rather than the game's whiteBroadcastConsent columns, so switching it off
-// pulls a game in progress off the site instead of applying only to the next.
-//
-// To re-enable online spectating: drop the source check below, restore the
-// either-player rule (allowsLive(whitePlayer) || allowsLive(blackPlayer)),
-// widen listLiveGames' OR to the player relations, and lift the matching guard
-// in the /game socket's spectator branch — its per-side anonymisation is
-// already written for that case.
+// The FREE view: local broadcasts only. The rule itself lives in watchable.js,
+// shared with the socket's spectator branch so the two doors into a live game
+// cannot disagree about which games exist.
 function isLiveWatchable(g) {
-  if (!g) return false
-  if (g.status !== "ongoing") return false
-  if (g.source !== "local") return false // online spectating disabled
-  return allowsLive(g.owner)
+  return isWatchableBy(g, { premium: false })
 }
 
 // Name shown to spectators for one side: "Anonymous" if that side opted out of
@@ -104,13 +90,30 @@ export async function liveList(req, res) {
   res.json(games.filter(isLiveWatchable).map(serializeLiveGame))
 }
 
+// GET /api/games/live/online — PREMIUM. Online matches as well as local
+// broadcasts.
+//
+// A separate endpoint rather than widening the public one: the spectator
+// WEBSITE reads /live, and widening that would hand the feature to anyone with
+// a browser. requirePremium on the route is what actually enforces this; the
+// filter below is the second half of the same rule, for the games themselves.
+export async function liveOnlineList(req, res) {
+  const games = await listLiveGames({ includeOnline: true })
+  res.json(games.filter((g) => isWatchableBy(g, { premium: true })).map(serializeLiveGame))
+}
+
 // GET /api/games/live/:gameId — PUBLIC snapshot of a single game, for the
 // spectator page's first paint before its live socket attaches.
 export async function liveDetail(req, res) {
   const game = await getGameById(req.params.gameId)
-  // 404 for anything nobody consented to, so a direct link can't reveal a game
-  // not meant to be watched — the share link is only as public as the setting.
-  if (!isLiveWatchable(game)) {
+  // Optionally authenticated: the route is public, but a premium caller who
+  // sent a token can also fetch an ONLINE game's snapshot. req.user is set by
+  // requireAuth, which this route does not use, so the tier is read here.
+  const account = req.user?.id ? await findUserById(req.user.id) : null
+  // 404 for anything this caller may not watch, so a direct link can't reveal a
+  // game not meant for them — the share link is only as public as the setting,
+  // and a 403 would confirm the game exists.
+  if (!isWatchableBy(game, { premium: !!account?.isPremium })) {
     return res.status(404).json({ detail: "Not found." })
   }
   res.json(serializeLiveGame(game))

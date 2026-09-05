@@ -273,20 +273,32 @@ export function getGameById(id) {
 // ── Live games (public spectator listing) ─────────────────
 // Games currently in play, newest activity first.
 //
-// Local co-op broadcasts whose owner opted in. Online matches are excluded —
-// see isLiveWatchable in games.controller.js for the reasoning, and for exactly
-// what to change to bring them back.
+// Local co-op broadcasts whose owner opted in, plus — for a caller that passes
+// includeOnline, which only the premium endpoint does — online matches where a
+// player opted in. Whether any one of them may actually be watched, and by
+// whom, is decided by watchable.js, shared with the socket.
 //
 // Consent is read from the owner's current setting rather than a per-game
 // snapshot, so turning it off takes a game in progress off the site at once.
-export function listLiveGames() {
+export function listLiveGames({ includeOnline = false } = {}) {
+  // Local co-op broadcasts: one device playing both sides, so the owner's
+  // consent is the whole answer. This is what the public spectator website
+  // lists, and what a free account sees.
+  const local = { source: "local", owner: { allowLiveSpectate: true } }
+  // Online matches: premium only, and only where a player opened the game up.
+  // Either player's consent is enough — the other is protected by
+  // hideBroadcastName, applied per side when the game is served.
+  const online = {
+    source: "online",
+    OR: [
+      { whitePlayer: { allowLiveSpectate: true } },
+      { blackPlayer: { allowLiveSpectate: true } },
+    ],
+  }
   return prisma.game.findMany({
     where: {
       status: "ongoing",
-      // Local co-op broadcasts only — online spectating is off (see
-      // isLiveWatchable in games.controller.js for why, and how to restore it).
-      source: "local",
-      owner: { allowLiveSpectate: true },
+      ...(includeOnline ? { OR: [local, online] } : local),
     },
     include: gameInclude,
     orderBy: { updatedAt: "desc" },
