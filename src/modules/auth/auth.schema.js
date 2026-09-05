@@ -21,6 +21,11 @@ export const loginSchema = z.object({
   password: z.string().min(1, 'Password is required.'),
 })
 
+// ── Set another user's tier (superuser only) ──────────────────────────────────
+export const setPremiumSchema = z.object({
+  isPremium: z.boolean(),
+})
+
 // ── Update profile ────────────────────────────────────────────────────────────
 export const updateUserSchema = z
   .object({
