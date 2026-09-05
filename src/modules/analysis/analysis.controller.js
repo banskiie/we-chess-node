@@ -47,11 +47,13 @@ export async function pgnImport(req, res) {
     blackName: headers.Black && headers.Black !== "?" ? headers.Black : null,
   })
 
-  // Reader imports use a shallower search — the eval bar is filled fast while
-  // the user waits, at a small accuracy cost that doesn't matter for the bar.
   await enqueueAnalysis(game.id, READER_ANALYSIS_DEPTH)
 
-  res.status(202).json({ gameId: game.id })
+  // The depth is RETURNED, not assumed. The client caches results per position
+  // per depth, so it has to know which depth these rows will come back at —
+  // hardcoding the number on both sides would be one constant in two repos,
+  // and the first change to it would silently make every cloud result a miss.
+  res.status(202).json({ gameId: game.id, depth: READER_ANALYSIS_DEPTH })
 }
 
 // GET /api/games/:gameId/analysis
