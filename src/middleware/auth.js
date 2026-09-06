@@ -47,6 +47,16 @@ export function optionalAuth(req, _res, next) {
 }
 
 /**
+ * DEMO PREVIEW. While this is true every premium route is open to any signed-in
+ * account, matching PREMIUM_PREVIEW in the app's src/hooks/usePremium.ts.
+ *
+ * There is nothing to buy yet, so gating the demo would only hide the work.
+ * BOTH switches have to be flipped to turn real gating back on: the app's alone
+ * would re-lock the UI while leaving the API open, which is not a tier.
+ */
+export const PREMIUM_PREVIEW = true
+
+/**
  * Gate a route on the paid tier. Chain AFTER requireAuth.
  *
  * requireAuth attaches only an id, so this is the first place that needs the
@@ -63,7 +73,7 @@ export async function requirePremium(req, res, next) {
     if (!user) {
       return res.status(401).json({ detail: 'Authentication required.' })
     }
-    if (!user.isPremium) {
+    if (!user.isPremium && !PREMIUM_PREVIEW) {
       // The CODE is the contract, not the sentence: the app maps it to the
       // upsell screen, and matching on message text is how that breaks the
       // first time the copy is reworded.

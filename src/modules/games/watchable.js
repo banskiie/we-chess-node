@@ -1,3 +1,5 @@
+import { PREMIUM_PREVIEW } from '../../middleware/auth.js'
+
 /**
  * Whether a game may be watched, and by whom.
  *
@@ -22,6 +24,10 @@
  *    the spectator branch already applies per side.
  */
 export function isWatchableBy(game, { premium = false } = {}) {
+  // See PREMIUM_PREVIEW in middleware/auth.js: while the demo is open, the
+  // route already let this caller in, so refusing the GAMES here would hand
+  // them an empty list and look like a bug rather than a tier.
+  premium = premium || PREMIUM_PREVIEW
   if (!game) return false
   if (game.status !== "ongoing") return false
 
