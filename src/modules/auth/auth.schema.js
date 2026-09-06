@@ -26,6 +26,25 @@ export const setPremiumSchema = z.object({
   isPremium: z.boolean(),
 })
 
+// ── Change password ───────────────────────────────────────────────────────────
+// The CURRENT password is required even though the caller is already
+// authenticated: a token can be borrowed from an unlocked phone, and a password
+// change is what would lock the real owner out.
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Your current password is required.'),
+  newPassword: z
+    .string()
+    .min(6, 'New password must be at least 6 characters.')
+    .max(128, 'New password is too long.'),
+})
+
+// ── Delete account ────────────────────────────────────────────────────────────
+// Same reasoning as the password change, and more so: this one cannot be
+// undone, so a borrowed token alone must not be enough to do it.
+export const deleteAccountSchema = z.object({
+  password: z.string().min(1, 'Your password is required to delete your account.'),
+})
+
 // ── Update profile ────────────────────────────────────────────────────────────
 export const updateUserSchema = z
   .object({

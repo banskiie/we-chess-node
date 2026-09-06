@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { requireAuth, requireSuperuser } from '../../middleware/auth.js'
 import {
   register, login, logout, getProfile,
-  search, updateProfile, deleteProfile, listAllUsers, setPremium
+  search, updateProfile, deleteProfile, listAllUsers, setPremium, changePassword
 } from './auth.controller.js'
 
 const router = Router()
@@ -22,6 +22,7 @@ router.patch('/users/:userId/premium', requireAuth, requireSuperuser, setPremium
 
 router.get('/profile', requireAuth, getProfile)
 router.patch('/profile', requireAuth, updateProfile)
+router.patch('/password', requireAuth, changePassword)
 router.delete('/profile', requireAuth, deleteProfile)
 
 export default router

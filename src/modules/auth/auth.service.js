@@ -44,6 +44,12 @@ export function updateUser(id, data) {
   return prisma.user.update({ where: { id }, data })
 }
 
+/** Replace a user's password, hashing it the same way registration does. */
+export async function setUserPassword(id, plainPassword) {
+  const hashed = await bcrypt.hash(plainPassword, 10)
+  return prisma.user.update({ where: { id }, data: { password: hashed } })
+}
+
 // ── DELETE ────────────────────────────────────────────────
 export function deleteUser(id) {
   return prisma.user.delete({ where: { id } })
