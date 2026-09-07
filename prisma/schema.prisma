@@ -68,11 +68,15 @@ model User {
   // is covered if EITHER player has this on, so one player can open a game up
   // without the other — see hideBroadcastName, which is what protects a player
   // who hasn't opted in.
-  allowLiveSpectate Boolean @default(false)
+  // Defaults ON, paired with hideBroadcastName below also defaulting ON: games
+  // are watchable out of the box, but nobody is NAMED without choosing to be.
+  // Watchable-and-anonymous is the combination that makes a live site work
+  // without publishing anyone's identity by default.
+  allowLiveSpectate Boolean @default(true)
   // Privacy: when true, this user's name is withheld from live views. Under the
   // either-player rule above, this is what a player who did NOT consent relies
   // on: the game can still be watched, but they appear as "Anonymous".
-  hideBroadcastName Boolean @default(false)
+  hideBroadcastName Boolean @default(true)
   // Paid tier. Deliberately a plain flag and NOT part of the JWT (generateToken
   // signs only { sub }), so it is read from this row on every request — flipping
   // it takes effect at once, with no re-login and no stale token to reason
