@@ -214,6 +214,20 @@ export async function current(req, res) {
 // the /game socket as the broadcast operator and stream moves.
 export async function createBroadcast(req, res) {
   const body = broadcastCreateSchema.parse(req.body)
+
+  // Refuse outright when the owner has not opted into being watched, rather
+  // than creating the row and letting listLiveGames quietly filter it out. The
+  // device shows a LIVE badge as soon as this call succeeds, so a broadcast
+  // nobody can actually watch would have the board telling the players they
+  // have an audience they do not have.
+  const owner = await findUserById(req.user.id)
+  if (!owner?.allowLiveSpectate) {
+    return res.status(403).json({
+      detail: "Turn on 'Let others watch and save my games' to broadcast.",
+      code: "spectating_disabled",
+    })
+  }
+
   const game = await createBroadcastGame({
     ownerId: req.user.id,
     whiteName: body.whiteName,
