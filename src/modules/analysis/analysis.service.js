@@ -9,10 +9,8 @@ import { prisma } from "../../config/prisma.js"
 // faster search (see pgnImport). Timing on the lite-single WASM build: an
 // ~80-move game is ~8s at depth 14 vs ~60s at depth 18.
 export const DEFAULT_ANALYSIS_DEPTH = 18
-// Cloud analysis runs deeper than the phone comfortably sweeps a whole game at,
-// which is the point of it: the server grinds through the game while you do
-// something else. Below the premium on-device ceiling (22) would make this the
-// worse of the two options and there would be no reason to reach for it.
+// Deeper than the phone sweeps a whole game at: the server grinds through it
+// while you do something else.
 export const READER_ANALYSIS_DEPTH = 18
 
 // Convert a UCI string ("e2e4" / "e7e8q") into the object chess.js expects.

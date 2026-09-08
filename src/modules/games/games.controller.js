@@ -45,17 +45,6 @@ function serializeGame(g) {
 // A user who opted out of appearing by name in broadcasts (privacy).
 const isHidden = (user) => !!user?.hideBroadcastName
 
-// Consent is read from the player's CURRENT setting rather than the game's
-// whiteBroadcastConsent columns (see watchable.js), so switching it off pulls a
-// game in progress off the site instead of applying only to the next one.
-//
-// The FREE view: local broadcasts only. The rule itself lives in watchable.js,
-// shared with the socket's spectator branch so the two doors into a live game
-// cannot disagree about which games exist.
-function isLiveWatchable(g) {
-  return isWatchableBy(g, { premium: false })
-}
-
 // Name shown to spectators for one side: "Anonymous" if that side opted out of
 // appearing by name. This is what makes the either-player rule tolerable — a
 // player whose opponent opened the game up is watchable, but need not be named.
@@ -87,33 +76,28 @@ function serializeLiveGame(g) {
 // broadcasts whose owner opted in, and online matches where either player did.
 export async function liveList(req, res) {
   const games = await listLiveGames() // ongoing, narrowed to opted-in players
-  res.json(games.filter(isLiveWatchable).map(serializeLiveGame))
+  res.json(games.filter(isWatchableBy).map(serializeLiveGame))
 }
 
-// GET /api/games/live/online — PREMIUM. Online matches as well as local
-// broadcasts.
+// GET /api/games/live/online — online matches as well as local broadcasts.
 //
 // A separate endpoint rather than widening the public one: the spectator
-// WEBSITE reads /live, and widening that would hand the feature to anyone with
-// a browser. requirePremium on the route is what actually enforces this; the
-// filter below is the second half of the same rule, for the games themselves.
+// WEBSITE reads /live and shows local broadcasts, where both sides are labels
+// the operator typed. An online match is two accounts, so watching one needs a
+// session — which is the difference between the two endpoints.
 export async function liveOnlineList(req, res) {
   const games = await listLiveGames({ includeOnline: true })
-  res.json(games.filter((g) => isWatchableBy(g, { premium: true })).map(serializeLiveGame))
+  res.json(games.filter(isWatchableBy).map(serializeLiveGame))
 }
 
 // GET /api/games/live/:gameId — PUBLIC snapshot of a single game, for the
 // spectator page's first paint before its live socket attaches.
 export async function liveDetail(req, res) {
   const game = await getGameById(req.params.gameId)
-  // Optionally authenticated: the route is public, but a premium caller who
-  // sent a token can also fetch an ONLINE game's snapshot. req.user is set by
-  // requireAuth, which this route does not use, so the tier is read here.
-  const account = req.user?.id ? await findUserById(req.user.id) : null
   // 404 for anything this caller may not watch, so a direct link can't reveal a
   // game not meant for them — the share link is only as public as the setting,
   // and a 403 would confirm the game exists.
-  if (!isWatchableBy(game, { premium: !!account?.isPremium })) {
+  if (!isWatchableBy(game)) {
     return res.status(404).json({ detail: "Not found." })
   }
   res.json(serializeLiveGame(game))
@@ -339,11 +323,7 @@ export async function downloadPgn(req, res) {
     game.ownerId === uid
 
   if (!isParticipant) {
-    // Someone else's game. Two conditions, checked in this order so the
-    // message is honest: a game nobody opened up is not available to anyone,
-    // and telling a free account to upgrade for it would be selling something
-    // that wouldn't work.
-    //
+    // Someone else's game, and only a finished online match a player opened up.
     // Local and imported games are excluded outright — those are a private
     // library someone uploaded, not a public record of a match that happened.
     const consented =
@@ -352,13 +332,6 @@ export async function downloadPgn(req, res) {
       game.source === "online" && game.status === "finished" && consented
     if (!shareable) {
       return res.status(403).json({ detail: "You cannot download this game." })
-    }
-    const account = await findUserById(uid)
-    if (!account?.isPremium) {
-      return res.status(403).json({
-        detail: "Downloading other players' games is part of We Chess Premium.",
-        code: "premium_required",
-      })
     }
   }
 

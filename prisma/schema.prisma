@@ -77,12 +77,10 @@ model User {
   // either-player rule above, this is what a player who did NOT consent relies
   // on: the game can still be watched, but they appear as "Anonymous".
   hideBroadcastName Boolean @default(true)
-  // Paid tier. Deliberately a plain flag and NOT part of the JWT (generateToken
-  // signs only { sub }), so it is read from this row on every request — flipping
-  // it takes effect at once, with no re-login and no stale token to reason
-  // about. When billing arrives, add `premiumUntil DateTime?` and resolve the
-  // tier as `isPremium || premiumUntil > now`; keeping this boolean as a manual
-  // override is what lets an account be comped or a subscription debugged.
+  // DORMANT. There is no paid tier any more — every feature it gated is simply
+  // the app now, and nothing reads this column. Kept rather than dropped so the
+  // change needs no destructive migration against production; drop it when you
+  // are sure no tier is coming back.
   isPremium Boolean @default(false)
   lastLogin   DateTime?
   createdAt   DateTime  @default(now())

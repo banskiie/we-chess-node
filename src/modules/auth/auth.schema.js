@@ -21,11 +21,6 @@ export const loginSchema = z.object({
   password: z.string().min(1, 'Password is required.'),
 })
 
-// ── Set another user's tier (superuser only) ──────────────────────────────────
-export const setPremiumSchema = z.object({
-  isPremium: z.boolean(),
-})
-
 // ── Change password ───────────────────────────────────────────────────────────
 // The CURRENT password is required even though the caller is already
 // authenticated: a token can be borrowed from an unlocked phone, and a password

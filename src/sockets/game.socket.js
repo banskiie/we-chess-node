@@ -239,7 +239,7 @@ async function onConnect(ns, socket) {
     // which is what bounds an otherwise unbounded audience: every spectator
     // holds an open socket taking every state_update.
     const account = userId ? await findUserById(userId) : null
-    if (!isWatchableBy(game, { premium: !!account?.isPremium })) {
+    if (!isWatchableBy(game)) {
       socket.emit("error", { message: "This game is not being broadcast." })
       return socket.disconnect(true)
     }

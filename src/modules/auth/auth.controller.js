@@ -2,7 +2,6 @@ import {
   registerSchema,
   loginSchema,
   updateUserSchema,
-  setPremiumSchema,
   changePasswordSchema,
   deleteAccountSchema,
 } from "./auth.schema.js"
@@ -89,19 +88,6 @@ export async function updateProfile(req, res) {
   const data = updateUserSchema.parse(req.body)
   const user = await updateUser(req.user.id, data)
   res.json(publicUser(user))
-}
-
-// PATCH /api/auth/users/:userId/premium — superuser only.
-//
-// Exists so the tier can be granted before there is anything to buy: without
-// it every test of a premium feature needs a psql session. It stays useful
-// after billing lands, as the way to comp an account.
-export async function setPremium(req, res) {
-  const { isPremium } = setPremiumSchema.parse(req.body)
-  const user = await findUserById(req.params.userId)
-  if (!user) return res.status(404).json({ detail: "User not found." })
-  const updated = await updateUser(user.id, { isPremium })
-  res.json(publicUser(updated))
 }
 
 // PATCH /api/auth/password

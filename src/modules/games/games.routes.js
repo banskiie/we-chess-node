@@ -1,5 +1,5 @@
 import { Router } from "express"
-import { requireAuth, requirePremium, optionalAuth } from "../../middleware/auth.js"
+import { requireAuth } from "../../middleware/auth.js"
 import {
   create,
   customCreate,
@@ -27,16 +27,15 @@ const router = Router()
 // ── Public spectator routes (no auth — every live game is watchable) ──
 // Must precede the "/:gameId" param route so "/live" isn't captured as an id.
 router.get("/live", liveList)
-// Premium: online matches as well. A SEPARATE endpoint, because the public
-// spectator website reads /live and widening that would give the feature away
-// to anyone with a browser.
+// Online matches as well. A SEPARATE endpoint, because the public spectator
+// website reads /live and shows local broadcasts, where both sides are labels
+// the operator typed; an online match is two accounts, so listing one needs a
+// session.
 //
 // MUST stay above "/live/:gameId" or "online" is read as a game id and this
 // route is unreachable.
-router.get("/live/online", requireAuth, requirePremium, liveOnlineList)
-// Optionally authenticated: public for local broadcasts, and a premium caller
-// who sends a token can also fetch an online game's snapshot.
-router.get("/live/:gameId", optionalAuth, liveDetail)
+router.get("/live/online", requireAuth, liveOnlineList)
+router.get("/live/:gameId", liveDetail)
 
 // ── Static paths first (must precede the /:gameId param routes) ──
 router.get("/current", requireAuth, current)
