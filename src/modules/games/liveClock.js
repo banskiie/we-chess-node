@@ -26,8 +26,16 @@ import { Chess } from "chess.js"
  * Untimed games (both sides 0) are left alone — there is nothing to count down.
  */
 export function liveClocks(game) {
+  // The null check comes FIRST. It used to sit one line below the destructuring
+  // that reads game.whiteTimeMs, so liveClocks(null) threw instead of returning.
+  if (!game) return { whiteTimeMs: null, blackTimeMs: null }
+
   const stored = { whiteTimeMs: game.whiteTimeMs, blackTimeMs: game.blackTimeMs }
-  if (!game || game.status !== "ongoing") return stored
+  if (game.status !== "ongoing") return stored
+  // Both clocks must be real numbers to do arithmetic on them. Without this a
+  // row missing one produced NaN, which sails straight through the Math.max
+  // floor below and reaches the client as a clock that renders as nonsense.
+  if (!Number.isFinite(game.whiteTimeMs) || !Number.isFinite(game.blackTimeMs)) return stored
   if (game.whiteTimeMs === 0 && game.blackTimeMs === 0) return stored
 
   let side
