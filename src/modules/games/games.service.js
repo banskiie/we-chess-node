@@ -282,8 +282,7 @@ export function getGameById(id) {
 // snapshot, so turning it off takes a game in progress off the site at once.
 export function listLiveGames({ includeOnline = false } = {}) {
   // Local co-op broadcasts: one device playing both sides, so the owner's
-  // consent is the whole answer. This is what the public spectator website
-  // lists, and what a free account sees.
+  // consent is the whole answer.
   const local = { source: "local", owner: { allowLiveSpectate: true } }
   // Online matches, where a player opened the game up. Either player's consent
   // is enough — the other is protected by hideBroadcastName, applied per side

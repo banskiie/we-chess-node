@@ -77,22 +77,29 @@ function serializeLiveGame(g) {
   }
 }
 
-// GET /api/games/live — PUBLIC list of games currently in play: local co-op
-// broadcasts whose owner opted in, and online matches where either player did.
-export async function liveList(req, res) {
-  const games = await listLiveGames() // ongoing, narrowed to opted-in players
-  res.json(games.filter(isWatchableBy).map(serializeLiveGame))
+// Everything currently watchable: local co-op broadcasts whose owner opted in,
+// and online matches where either player did. Consent is the only gate, applied
+// by isWatchableBy — the same rule the socket's spectator branch uses.
+//
+// Online matches used to be withheld from the PUBLIC list and served only from
+// /live/online, so that watching them stayed behind the paid tier. That tier is
+// gone, and withholding them outlived it: /live/:gameId already serves an online
+// game's snapshot to anyone, so a game was watchable by id while appearing in no
+// list at all. One query now feeds both routes, so they cannot drift apart.
+async function watchableNow() {
+  const games = await listLiveGames({ includeOnline: true })
+  return games.filter(isWatchableBy).map(serializeLiveGame)
 }
 
-// GET /api/games/live/online — online matches as well as local broadcasts.
-//
-// A separate endpoint rather than widening the public one: the spectator
-// WEBSITE reads /live and shows local broadcasts, where both sides are labels
-// the operator typed. An online match is two accounts, so watching one needs a
-// session — which is the difference between the two endpoints.
+// GET /api/games/live — PUBLIC list of games currently in play.
+export async function liveList(req, res) {
+  res.json(await watchableNow())
+}
+
+// GET /api/games/live/online — the same list, behind a session. Kept as its own
+// route because the app calls it; it returns exactly what /live does.
 export async function liveOnlineList(req, res) {
-  const games = await listLiveGames({ includeOnline: true })
-  res.json(games.filter(isWatchableBy).map(serializeLiveGame))
+  res.json(await watchableNow())
 }
 
 // GET /api/games/live/:gameId — PUBLIC snapshot of a single game, for the
