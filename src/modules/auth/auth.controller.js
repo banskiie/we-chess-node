@@ -56,6 +56,24 @@ export async function login(req, res) {
   res.json({ ...publicUser(user), access_token: token })
 }
 
+// POST /api/auth/refresh
+//
+// Trade a still-valid token for a fresh one. This is what keeps a phone that
+// gets opened regularly from ever reaching its expiry: the app calls it on
+// launch and on foreground, so the clock restarts long before it runs out.
+//
+// requireAuth is the whole check — a token that has already expired is rejected
+// there, so this can extend a session but never resurrect a dead one. The user
+// is re-read rather than trusted from the token so a deleted account cannot keep
+// minting itself new ones.
+export async function refresh(req, res) {
+  const user = await findUserById(req.user.id)
+  if (!user) return res.status(401).json({ detail: "Authentication required." })
+  const token = generateToken(user)
+  setAuthCookie(res, token)
+  res.json({ ...publicUser(user), access_token: token })
+}
+
 // POST /api/auth/logout
 export async function logout(req, res) {
   res.clearCookie(ENV.AUTH_COOKIE_NAME)
