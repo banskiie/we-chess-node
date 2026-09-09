@@ -12,6 +12,7 @@ import {
   deleteBroadcastGame,
 } from "../modules/games/games.service.js"
 import { isWatchableBy, SPECTATOR_CAP } from "../modules/games/watchable.js"
+import { liveClocks } from "../modules/games/liveClock.js"
 import { findUserById } from "../modules/auth/auth.service.js"
 import { buildPgn } from "../utils/chess.js"
 import { enqueueAnalysis } from "../jobs/queue.js"
@@ -191,8 +192,10 @@ async function onConnect(ns, socket) {
     status: game.status,
     result: clientResult(game.result),
     finishReason: game.finishReason ?? null,
-    whiteTimeMs: game.whiteTimeMs,
-    blackTimeMs: game.blackTimeMs,
+    // Net of the current move's thinking time (see liveClock.js), so someone
+    // joining or reconnecting mid-move sees the clock the players see rather
+    // than the one from the last move.
+    ...liveClocks(game),
     incrementMs: game.incrementMs,
     whiteName: game.whitePlayer?.username ?? game.whitePlayerName ?? "White",
     blackName: game.blackPlayer?.username ?? game.blackPlayerName ?? "Black",

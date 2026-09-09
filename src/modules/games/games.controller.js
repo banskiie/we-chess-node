@@ -26,6 +26,7 @@ import {
 import { buildPgn, getResult } from "../../utils/chess.js"
 import { findUserById } from "../auth/auth.service.js"
 import { isWatchableBy } from "./watchable.js"
+import { liveClocks } from "./liveClock.js"
 import { enqueueAnalysis } from "../../jobs/queue.js"
 import { emitToUser } from "../../sockets/index.js"
 
@@ -59,6 +60,10 @@ function liveSideName(player, freeText, fallback) {
 // data leaked. Mirrors the web's `LiveGame` type (web/src/types/api.ts).
 function serializeLiveGame(g) {
   if (!g) return null
+  // Clocks net of the move being thought about right now — see liveClock.js.
+  // Sending the stored values would put every spectator's clock ahead of the
+  // real one by however long the current move has been running.
+  const { whiteTimeMs, blackTimeMs } = liveClocks(g)
   return {
     id: g.id,
     status: g.status,
@@ -66,8 +71,8 @@ function serializeLiveGame(g) {
     blackName: liveSideName(g.blackPlayer, g.blackPlayerName, "Black"),
     fen: g.fen,
     result: g.result ? RESULT_MAP[g.result] : null,
-    whiteTimeMs: g.whiteTimeMs,
-    blackTimeMs: g.blackTimeMs,
+    whiteTimeMs,
+    blackTimeMs,
     updatedAt: g.updatedAt,
   }
 }
