@@ -339,7 +339,10 @@ export function listUserGames(userId) {
 export function recordMove(id, { fen, movesJson, whiteTimeMs, blackTimeMs }) {
   return prisma.game.update({
     where: { id },
-    data: { fen, movesJson, whiteTimeMs, blackTimeMs },
+    // lastMoveAt is what the live clock measures from — see the schema. It is
+    // stamped HERE, alongside the clocks it describes, rather than relying on
+    // updatedAt, which any unrelated write would move.
+    data: { fen, movesJson, whiteTimeMs, blackTimeMs, lastMoveAt: new Date() },
   })
 }
 
@@ -370,6 +373,7 @@ export function finishGame(
       finishReason,
       whiteTimeMs,
       blackTimeMs,
+      lastMoveAt: new Date(),
       finishedAt: new Date(),
     },
   })

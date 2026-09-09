@@ -142,6 +142,18 @@ model Game {
   playedAt       DateTime? // user-entered / imported game date (distinct from createdAt)
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
+  // When the stored clocks were last correct — i.e. the last move.
+  //
+  // The live clock is "stored time minus how long since it was written", and
+  // that used to measure from updatedAt. But @updatedAt moves on ANY write to
+  // the row, so a player on move could refill their own clock: toggling
+  // broadcast consent mid-turn bumped updatedAt without touching the clocks,
+  // and the elapsed time they had already spent was simply forgotten. Repeatable,
+  // unbounded, and it re-armed the flag timer each time, so the game never
+  // flagged. Only the paths that actually write clocks set this.
+  //
+  // Nullable so existing rows keep working — readers fall back to updatedAt.
+  lastMoveAt     DateTime?
   finishedAt     DateTime?
 
   // ── Relations ──

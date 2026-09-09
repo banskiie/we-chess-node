@@ -37,7 +37,11 @@ export function liveClocks(game) {
     return stored // unreadable position — better a stale clock than a crash
   }
 
-  const elapsed = Date.now() - new Date(game.updatedAt).getTime()
+  // lastMoveAt, NOT updatedAt: updatedAt moves on any write to the row, which
+  // let a player on move refill their own clock (see the schema). Falls back for
+  // rows written before that column existed.
+  const since = game.lastMoveAt ?? game.updatedAt
+  const elapsed = Date.now() - new Date(since).getTime()
   if (!(elapsed > 0)) return stored
 
   // Floored at zero: a game whose flag has fallen but whose timer has not yet

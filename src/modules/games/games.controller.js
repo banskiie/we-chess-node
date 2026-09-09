@@ -195,9 +195,22 @@ export async function cancel(req, res) {
 }
 
 // GET /api/games/:gameId
+//
+// Scoped to people who were IN the game, or who own it. serializeGame spreads
+// the whole row — pgnText, movesJson, both player ids — and this route checked
+// only that you were signed in as somebody, so any account could read any
+// game's full record. downloadPgn directly below gates that same PGN carefully;
+// this was the open door beside it, and the live list now hands out game ids to
+// anyone, which is exactly how such a door gets found.
+//
+// 404 rather than 403, matching liveDetail: a 403 confirms the game exists.
 export async function detail(req, res) {
   const game = await getGameById(req.params.gameId)
   if (!game) return res.status(404).json({ detail: "Not found." })
+  const uid = req.user.id
+  const mine =
+    game.whitePlayerId === uid || game.blackPlayerId === uid || game.ownerId === uid
+  if (!mine) return res.status(404).json({ detail: "Not found." })
   res.json(serializeGame(game))
 }
 

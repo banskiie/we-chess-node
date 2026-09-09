@@ -1,5 +1,5 @@
 import { Chess } from "chess.js"
-import { getUserIdFromSocket } from "./socketAuth.js"
+import { getUserIdFromSocket, hasInvalidToken } from "./socketAuth.js"
 import {
   setPlayerOnline,
   setPlayerOffline,
@@ -87,7 +87,10 @@ function clearDrawOffer(gameId) {
 function liveRemaining(game) {
   const side = new Chess(game.fen).turn()
   const base = side === "w" ? game.whiteTimeMs : game.blackTimeMs
-  const elapsed = Date.now() - new Date(game.updatedAt).getTime()
+  // See liveClock.js — same source of truth, so the flag timer and the clock
+  // everyone is shown cannot disagree.
+  const since = game.lastMoveAt ?? game.updatedAt
+  const elapsed = Date.now() - new Date(since).getTime()
   return { side, remaining: base - elapsed }
 }
 
@@ -148,11 +151,18 @@ async function handleFlagFall(ns, gameId) {
 export function registerGameSocket(io) {
   const ns = io.of("/game")
 
-  // Resolve the handshake's identity but DON'T reject when absent: a valid
-  // token is a player, no token is an anonymous spectator. onConnect decides
-  // player (read/write) vs. spectator (read-only) from whether the user is
-  // actually one of the game's two players.
+  // Resolve the handshake's identity. ABSENT is fine — that's an anonymous
+  // spectator, and onConnect decides player vs. spectator from whether the user
+  // is one of the game's two players.
+  //
+  // A token that is present but does NOT verify is refused outright. Treating
+  // it as "no user" quietly demoted a player whose token had aged out into a
+  // spectator of their own game — still connected, unable to move, and marked
+  // offline until the abandonment timer forfeited them. Refusing makes the
+  // client's reconnect loop visible and recoverable: it gets a connect_error,
+  // the session renews, and the next attempt carries a token that works.
   ns.use((socket, next) => {
+    if (hasInvalidToken(socket)) return next(new Error("unauthorized"))
     socket.userId = getUserIdFromSocket(socket) // may be null → spectator
     next()
   })
@@ -346,13 +356,17 @@ async function handleMove(ns, socket, payload) {
   // before a new move could land in the timed 0/0-momentarily case).
   const untimed = game.whiteTimeMs === 0 && game.blackTimeMs === 0
 
-  // Deduct the time the mover spent thinking (since the last write), then —
+  // Deduct the time the mover spent thinking (since the last MOVE), then —
   // if they still had time — add their increment. If the deduction wipes out
   // their clock, they flagged before completing the move and lose on time.
   let whiteTimeMs = game.whiteTimeMs
   let blackTimeMs = game.blackTimeMs
   if (!untimed) {
-    const elapsed = Date.now() - new Date(game.updatedAt).getTime()
+    // lastMoveAt, not updatedAt — the whole point of that column. Measuring
+    // from updatedAt meant any unrelated write to the row (broadcast consent,
+    // say) reset the mover's thinking time to zero and handed it back to them.
+    const since = game.lastMoveAt ?? game.updatedAt
+    const elapsed = Date.now() - new Date(since).getTime()
     if (turnColor === "w") whiteTimeMs -= elapsed
     else blackTimeMs -= elapsed
   }
@@ -475,8 +489,7 @@ async function handleResign(ns, socket) {
     movesJson: game.movesJson || [],
     result,
     pgnText: pgn,
-    whiteTimeMs: game.whiteTimeMs,
-    blackTimeMs: game.blackTimeMs,
+    ...liveClocks(game),
     finishReason: "resign",
   })
   scheduleAnalysis(gameId, game.mode)
@@ -489,8 +502,7 @@ async function handleResign(ns, socket) {
     moveNumber: (game.movesJson || []).length,
     status: "finished",
     result: clientResult(result),
-    whiteTimeMs: game.whiteTimeMs,
-    blackTimeMs: game.blackTimeMs,
+    ...liveClocks(game),
     finishReason: "resign",
   })
 }
@@ -536,8 +548,7 @@ async function handleDrawResponse(ns, socket, accept) {
     movesJson: game.movesJson || [],
     result: "DRAW",
     pgnText: pgn,
-    whiteTimeMs: game.whiteTimeMs,
-    blackTimeMs: game.blackTimeMs,
+    ...liveClocks(game),
     finishReason: "agreement",
   })
   scheduleAnalysis(gameId, game.mode)
@@ -550,8 +561,7 @@ async function handleDrawResponse(ns, socket, accept) {
     moveNumber: (game.movesJson || []).length,
     status: "finished",
     result: clientResult("DRAW"),
-    whiteTimeMs: game.whiteTimeMs,
-    blackTimeMs: game.blackTimeMs,
+    ...liveClocks(game),
     finishReason: "agreement",
   })
 }
@@ -662,8 +672,7 @@ async function handleBroadcastAbandon(ns, socket) {
     turn: null,
     status: "abandoned",
     result: null,
-    whiteTimeMs: game.whiteTimeMs,
-    blackTimeMs: game.blackTimeMs,
+    ...liveClocks(game),
     finishReason: "abandoned",
   })
   await deleteBroadcastGame(gameId, userId).catch(() => {})
@@ -695,8 +704,7 @@ async function finalizeStaleBroadcast(ns, gameId) {
     turn: null,
     status: "abandoned",
     result: null,
-    whiteTimeMs: game.whiteTimeMs,
-    blackTimeMs: game.blackTimeMs,
+    ...liveClocks(game),
     finishReason: "abandoned",
   })
   await deleteBroadcastGame(gameId, game.ownerId).catch(() => {})
@@ -748,8 +756,7 @@ async function handleAbandonment(ns, gameId) {
     movesJson: game.movesJson || [],
     result,
     pgnText: game.pgnText,
-    whiteTimeMs: game.whiteTimeMs,
-    blackTimeMs: game.blackTimeMs,
+    ...liveClocks(game),
     finishReason: "abandonment",
     status,
   })
@@ -761,8 +768,7 @@ async function handleAbandonment(ns, gameId) {
     turn: null,
     status,
     result: clientResult(result),
-    whiteTimeMs: game.whiteTimeMs,
-    blackTimeMs: game.blackTimeMs,
+    ...liveClocks(game),
     finishReason: "abandonment",
   })
 }

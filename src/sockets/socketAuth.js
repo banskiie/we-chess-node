@@ -19,13 +19,18 @@ function parseCookies(cookieHeader = "") {
 // Looks in: httpOnly cookie → handshake.auth.token → ?token= query.
 // Mirrors the Express requireAuth middleware and Django's JWTAuthMiddleware.
 // Returns the userId string, or null if unauthenticated.
-export function getUserIdFromSocket(socket) {
+function readToken(socket) {
   const cookies = parseCookies(socket.handshake.headers?.cookie)
-  const token =
+  return (
     cookies[ENV.AUTH_COOKIE_NAME] ||
     socket.handshake.auth?.token ||
-    socket.handshake.query?.token
+    socket.handshake.query?.token ||
+    null
+  )
+}
 
+export function getUserIdFromSocket(socket) {
+  const token = readToken(socket)
   if (!token) return null
 
   try {
@@ -33,5 +38,29 @@ export function getUserIdFromSocket(socket) {
     return payload.sub // our tokens store the userId in `sub`
   } catch {
     return null
+  }
+}
+
+/**
+ * A token was PRESENTED and did not verify — expired, tampered with, or signed
+ * by something else.
+ *
+ * Not the same as arriving with no token, and collapsing the two is how a player
+ * whose token aged out mid-game came back as a SPECTATOR of their own game:
+ * connected, watching, unable to move, with no error to explain it — and never
+ * marked online, so the abandonment timer eventually forfeited them.
+ *
+ * "No credentials" means anonymous. "Bad credentials" must mean refused, so the
+ * client sees a connect_error, renews the session, and retries with a token
+ * that works.
+ */
+export function hasInvalidToken(socket) {
+  const token = readToken(socket)
+  if (!token) return false
+  try {
+    jwt.verify(token, ENV.JWT_SECRET)
+    return false
+  } catch {
+    return true
   }
 }
