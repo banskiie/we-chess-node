@@ -270,6 +270,27 @@ export function getGameById(id) {
   return prisma.game.findUnique({ where: { id }, include: gameInclude })
 }
 
+/**
+ * Every ongoing game that has a clock, for the flag sweeper.
+ *
+ * Deliberately NOT filtered by whether anyone is connected: the whole point is
+ * to finish games nobody is watching, including after a restart that lost every
+ * in-process timer. Untimed games (0/0) are excluded — no clock, nothing to
+ * expire — and are ended by the abandonment grace period instead.
+ *
+ * Uses the same include as getGameById because handleFlagFall builds a PGN from
+ * the players' usernames; a bare select would leave the header blank.
+ */
+export function listOngoingTimedGames() {
+  return prisma.game.findMany({
+    where: {
+      status: "ongoing",
+      NOT: { whiteTimeMs: 0, blackTimeMs: 0 },
+    },
+    include: gameInclude,
+  })
+}
+
 // ── Live games (public spectator listing) ─────────────────
 // Games currently in play, newest activity first.
 //

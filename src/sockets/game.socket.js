@@ -7,6 +7,7 @@ import {
 } from "./presence.js"
 import {
   getGameById,
+  listOngoingTimedGames,
   recordMove,
   finishGame,
   deleteBroadcastGame,
@@ -148,8 +149,64 @@ async function handleFlagFall(ns, gameId) {
   })
 }
 
+// How often to look for games whose clock has run out with nobody watching.
+// Short enough that a finished game does not linger, long enough to be a cheap
+// indexed query on a small table.
+const SWEEP_EVERY_MS = 20_000
+
+/**
+ * Finish games whose clocks expired while no one was connected.
+ *
+ * The flag timer is an in-process setTimeout, which means it only exists while
+ * this process does and only gets armed by a connect or a move. Two situations
+ * therefore left a game running forever with an expired clock:
+ *
+ *   • Both players closed the app. Nothing was connected, so nothing re-armed
+ *     the timer, and the game sat "ongoing" indefinitely.
+ *   • The server restarted. Every armed timer went with it.
+ *
+ * Neither is exotic — the first is just two people quitting, which is exactly
+ * the case this is meant to resolve. So rather than rely on a timer surviving,
+ * the database is polled: any ongoing game whose live clock has reached zero is
+ * finished through the SAME handleFlagFall path a connected game uses, so the
+ * result, the PGN and the analysis job are identical either way.
+ *
+ * handleFlagFall re-reads the game and re-checks the clock, so a move landing
+ * between the query and the call simply re-arms instead of stealing a game.
+ */
+function startFlagSweeper(ns) {
+  const sweep = async () => {
+    try {
+      const games = await listOngoingTimedGames()
+      for (const game of games) {
+        const { remaining } = liveRemaining(game)
+        if (remaining > 0) {
+          // Still running. Re-arm only if this process has no timer for it —
+          // after a restart that is every game, and it keeps the common case
+          // (a connected game) from being re-armed on every sweep.
+          if (!flagTimers.has(game.id)) armFlagTimer(ns, game.id, remaining)
+          continue
+        }
+        await handleFlagFall(ns, game.id)
+      }
+    } catch (err) {
+      // A sweep that throws must not kill the interval — the next one may well
+      // succeed, and a dead sweeper silently stops finishing games.
+      console.error("Flag sweep failed:", err.message)
+    }
+  }
+
+  void sweep() // once at boot, to recover timers this process never armed
+  const t = setInterval(sweep, SWEEP_EVERY_MS)
+  if (t.unref) t.unref()
+  return t
+}
+
 export function registerGameSocket(io) {
   const ns = io.of("/game")
+
+  // Games do not need a live connection to end any more — see startFlagSweeper.
+  startFlagSweeper(ns)
 
   // Resolve the handshake's identity. ABSENT is fine — that's an anonymous
   // spectator, and onConnect decides player vs. spectator from whether the user
@@ -728,17 +785,50 @@ async function onDisconnect(ns, socket) {
   if (timer.unref) timer.unref()
 }
 
+/** A game with a clock. Untimed games store 0/0 for both sides. */
+function isTimed(game) {
+  return (
+    Number.isFinite(game.whiteTimeMs) &&
+    Number.isFinite(game.blackTimeMs) &&
+    !(game.whiteTimeMs === 0 && game.blackTimeMs === 0)
+  )
+}
+
 // Port of games/tasks.py handle_abandonment.
 async function handleAbandonment(ns, gameId) {
   const game = await getGameById(gameId)
   if (!game) return
   if (game.status !== "ongoing" && game.status !== "waiting") return
 
-  clearFlagTimer(gameId)
   clearDrawOffer(gameId)
   const whiteOnline = await isPlayerOnline(gameId, "w")
   const blackOnline = await isPlayerOnline(gameId, "b")
-  if (whiteOnline && blackOnline) return // both back — nothing to do
+  if (whiteOnline && blackOnline) {
+    // Both back — make sure the clock is still armed before leaving. The
+    // disconnect that scheduled this may have been the only thing holding a
+    // timer, and returning must not leave the game running unwatched.
+    if (game.status === "ongoing" && isTimed(game)) {
+      armFlagTimer(ns, gameId, liveRemaining(game).remaining)
+    }
+    return
+  }
+
+  // A TIMED game that someone walked away from is decided by the CLOCK, not by
+  // this grace period. Forfeiting at 60 seconds took the game away from a
+  // player who still had twenty minutes on their clock and every right to spend
+  // them — and it handed their opponent a win they had not yet earned. So the
+  // timer is (re)armed instead and the flag falls when it actually falls; the
+  // sweeper below re-arms it after a restart, so nobody has to stay connected
+  // for the clock to run out.
+  if (game.status === "ongoing" && isTimed(game)) {
+    armFlagTimer(ns, gameId, liveRemaining(game).remaining)
+    return
+  }
+
+  // Everything below is for games no clock will ever finish: untimed games, and
+  // games still WAITING for an opponent. Without this they would sit open for
+  // good, so the grace period remains the only way they can end.
+  clearFlagTimer(gameId)
 
   let status = "finished"
   let result
