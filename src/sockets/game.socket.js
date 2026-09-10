@@ -514,7 +514,15 @@ async function handleMove(ns, socket, payload) {
     fen: newFen,
     lastMove: uci,
     moves,
-    turn: board.turn(),
+    // NULL once the game is over, matching every other ending (timeout,
+    // resignation, abandonment). This path sent board.turn() unconditionally,
+    // so a checkmate or a draw reported the side that would have been to move —
+    // and a client reading `turn` without also checking `status` then showed a
+    // live side to move on a finished game. That is not hypothetical: the app's
+    // store and the web spectator both deliberately apply an explicit null here
+    // precisely so the turn clears, and this was the one ending that never sent
+    // one.
+    turn: gameOver ? null : board.turn(),
     moveNumber: moves.length,
     status: gameOver ? "finished" : "ongoing",
     result: clientResult(result),
