@@ -120,6 +120,11 @@ export async function createMatchedGame(p1, p2) {
       whiteTimeMs: p1.initialTimeMs,
       blackTimeMs: p1.initialTimeMs,
       incrementMs: p1.incrementMs,
+      // White's clock starts now. Stamped explicitly so the FIRST move measures
+      // from an immutable timestamp like every later one — left null it fell
+      // back to updatedAt, which any unrelated write to the row would move,
+      // handing the first mover back the time they had already spent.
+      lastMoveAt: new Date(),
     },
   })
 }

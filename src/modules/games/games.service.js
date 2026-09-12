@@ -244,7 +244,15 @@ export async function joinCustomGame({ roomCode, userId }) {
 
   const updated = await prisma.game.update({
     where: { id: game.id },
-    data: { blackPlayerId: userId, status: "ongoing", roomCode: null },
+    // lastMoveAt: white's clock starts the moment the room fills. See the
+    // matchmaking equivalent — without it the first move measures from the
+    // mutable updatedAt.
+    data: {
+      blackPlayerId: userId,
+      status: "ongoing",
+      roomCode: null,
+      lastMoveAt: new Date(),
+    },
     include: gameInclude,
   })
   return { game: updated }

@@ -268,6 +268,10 @@ async function onConnect(ns, socket) {
     blackName: game.blackPlayer?.username ?? game.blackPlayerName ?? "Black",
     whiteOnline: await isPlayerOnline(gameId, "w"),
     blackOnline: await isPlayerOnline(gameId, "b"),
+    // Whether anyone may watch this game right now — the same rule the spectator
+    // branch enforces below, so the badge players see cannot claim an audience
+    // the server would turn away.
+    watchable: isWatchableBy(game),
   }
 
   // ── Broadcast operator: the owner's device driving a live LOCAL (pass-and-
